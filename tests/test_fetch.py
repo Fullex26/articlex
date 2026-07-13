@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import socket
+from pathlib import Path
 
 import httpx
 import pytest
@@ -119,6 +120,34 @@ def test_pinned_transport_rejects_rebinding_to_private_ip(
         pytest.raises(InvalidURLError, match="non-public"),
     ):
         client.get("https://example.com/story")
+
+
+def test_secure_cookie_file_attribute_is_preserved(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(socket, "getaddrinfo", public_dns)
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text(
+        "# Netscape HTTP Cookie File\nexample.com\tFALSE\t/\tTRUE\t2147483647\tsession\tsecret\n"
+    )
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.scheme, request.headers.get("cookie")))
+        return httpx.Response(200, text="ok")
+
+    fetcher = HttpFetcher()
+    fetcher.client.close()
+    fetcher.client = httpx.Client(transport=httpx.MockTransport(handler))
+    fetcher._load_cookie_file(cookie_file)
+    try:
+        fetcher.get("http://example.com/story", retries=0)
+        fetcher.get("https://example.com/story", retries=0)
+    finally:
+        fetcher.close()
+
+    assert seen == [("http", None), ("https", "session=secret")]
 
 
 def test_domain_scoped_cookie_is_not_sent_on_cross_origin_redirect(

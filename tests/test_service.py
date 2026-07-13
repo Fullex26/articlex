@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 
 from articlex import service
-from articlex.models import ResolveResult
+from articlex.errors import RetrievalError
+from articlex.models import Article, ResolveResult
 
 
 class RecordingFetcher:
@@ -133,6 +134,110 @@ def test_unavailable_authenticated_provider_returns_configuration_result(
 
     assert result.ok is False
     assert result.error_code == "UNKNOWN_PROVIDER"
+
+
+def test_filtered_public_provider_can_use_cache_when_cookie_is_configured(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n")
+    cached_result = ResolveResult(
+        ok=True,
+        input_url="https://example.com/story",
+        provider="jina-reader",
+        article=Article(
+            title="Cached public result",
+            markdown="word " * 200,
+            source_url="https://example.com/story",
+            word_count=200,
+            completeness="full",
+        ),
+    )
+
+    class HitCache:
+        def load(self, *_args: object) -> ResolveResult:
+            return cached_result
+
+        def store(self, *_args: object) -> None:
+            pass
+
+    RecordingFetcher.created = []
+    monkeypatch.setattr(service, "ResultCache", HitCache)
+    monkeypatch.setattr(service, "HttpFetcher", RecordingFetcher)
+    monkeypatch.setattr(socket, "getaddrinfo", public_dns)
+
+    result = service.resolve_url(
+        "https://example.com/story",
+        cookie_file=cookie_file,
+        provider_names=["jina-reader"],
+    )
+
+    assert result is cached_result
+    assert RecordingFetcher.created == []
+
+
+def test_cookie_authenticated_retrieval_bypasses_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n")
+
+    class ForbiddenCache:
+        def load(self, *_args: object) -> ResolveResult:
+            raise AssertionError("authenticated cache lookup is forbidden")
+
+        def store(self, *_args: object) -> None:
+            raise AssertionError("authenticated cache store is forbidden")
+
+    RecordingFetcher.created = []
+    monkeypatch.setattr(service, "ResultCache", ForbiddenCache)
+    monkeypatch.setattr(service, "HttpFetcher", RecordingFetcher)
+    monkeypatch.setattr(service, "Resolver", StubResolver)
+    monkeypatch.setattr(socket, "getaddrinfo", public_dns)
+
+    result = service.resolve_url(
+        "https://example.com/story",
+        cookie_file=cookie_file,
+        third_party=False,
+    )
+
+    assert result.ok is False
+
+
+def test_invalid_explicit_cookie_path_is_not_bypassed_by_cache_hit(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cached_result = ResolveResult(
+        ok=True,
+        input_url="https://example.com/story",
+        provider="direct",
+        article=Article(
+            title="Cached",
+            markdown="word " * 200,
+            source_url="https://example.com/story",
+            word_count=200,
+            completeness="full",
+        ),
+    )
+
+    class HitCache:
+        def load(self, *_args: object) -> ResolveResult:
+            return cached_result
+
+        def store(self, *_args: object) -> None:
+            pass
+
+    monkeypatch.setattr(service, "ResultCache", HitCache)
+    monkeypatch.setattr(socket, "getaddrinfo", public_dns)
+
+    with pytest.raises(RetrievalError, match="cookie file does not exist"):
+        service.resolve_url(
+            "https://example.com/story",
+            cookie_file=tmp_path / "missing.cookies",
+        )
 
 
 def test_raw_cookie_environment_variable_is_never_loaded(

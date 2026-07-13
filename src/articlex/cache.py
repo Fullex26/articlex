@@ -13,7 +13,7 @@ from platformdirs import user_cache_path
 
 from articlex.models import ResolveResult
 
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +21,7 @@ class CachePolicy:
     min_words: int
     third_party: bool
     providers: tuple[str, ...]
+    access_modes: tuple[str, ...] = ()
 
 
 def articlex_home() -> Path:

@@ -131,12 +131,7 @@ class HttpFetcher:
         for cookie in jar:
             if cookie.value is None:
                 continue
-            self.client.cookies.set(
-                cookie.name,
-                cookie.value,
-                domain=cookie.domain,
-                path=cookie.path,
-            )
+            self.client.cookies.jar.set_cookie(cookie)
 
     def close(self) -> None:
         self.client.close()

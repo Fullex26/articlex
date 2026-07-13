@@ -152,7 +152,7 @@ ARTICLEX_COOKIE_FILE=/secure/path/ft.cookies articlex URL
 
 Set file permissions to `0600`. Raw Cookie-header environment variables are intentionally unsupported because an unscoped secret could be sent to an attacker-controlled input host.
 
-Cookie-file entries retain their Netscape domain and path scope. Authenticated publisher retrieval uses a dedicated HTTP client; Jina, AccessArticleNow, Wayback, and Archive.today use a separate cookie-free client.
+Cookie-file entries retain their Netscape domain, path, expiry, and `Secure` attributes. Explicit cookie paths are validated before cache lookup. Anonymous full results may be cached; cookie- and browser-authenticated retrievals bypass cache entirely so content cannot cross account contexts. Authenticated publisher retrieval uses a dedicated HTTP client; Jina, AccessArticleNow, Wayback, and Archive.today use a separate cookie-free client.
 
 ## Provider order
 

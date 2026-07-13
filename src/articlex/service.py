@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from articlex.cache import CachePolicy, ResultCache, articlex_home
-from articlex.errors import ConfigurationError
+from articlex.errors import ConfigurationError, RetrievalError
 from articlex.fetch import HttpFetcher
 from articlex.models import ResolveResult
 from articlex.providers import (
@@ -38,27 +38,48 @@ def resolve_url(
     if min_words < 1:
         raise ConfigurationError("min_words must be at least one")
     normalized = validate_public_url(url)
+    configured_cookie = cookie_file or os.environ.get("ARTICLEX_COOKIE_FILE")
+    cookie_path = Path(configured_cookie).expanduser() if configured_cookie else None
+    if cookie_path is not None and not cookie_path.is_file():
+        raise RetrievalError(f"cookie file does not exist: {cookie_path}")
+
+    hostname = (urlsplit(normalized).hostname or "").lower()
+    browser_profile = articlex_home() / "browser-profiles" / "ft"
+    browser_available = browser_profile.is_dir() and (
+        hostname == "ft.com" or hostname.endswith(".ft.com")
+    )
+    requested_providers = set(provider_names or ())
+    direct_selected = not requested_providers or "direct" in requested_providers
+    browser_selected = not requested_providers or "authenticated-browser" in requested_providers
+    access_modes = tuple(
+        mode
+        for mode, enabled in (
+            ("cookie", cookie_path is not None and direct_selected),
+            ("browser", browser_available and browser_selected),
+        )
+        if enabled
+    )
     cache = ResultCache()
     cache_policy = CachePolicy(
         min_words=min_words,
         third_party=third_party,
         providers=tuple(sorted(provider_names or ())),
+        access_modes=access_modes,
     )
-    if not no_cache:
+    cache_allowed = not no_cache and not access_modes
+    if cache_allowed:
         cached = cache.load(normalized, cache_policy)
         if cached:
             return cached
 
     publisher_fetcher = HttpFetcher(
         timeout=timeout,
-        cookie_file=cookie_file or os.environ.get("ARTICLEX_COOKIE_FILE"),
+        cookie_file=cookie_path,
     )
     public_fetcher = HttpFetcher(timeout=timeout)
     providers: list[Provider] = [DirectProvider(publisher_fetcher, min_words=min_words)]
 
-    hostname = (urlsplit(normalized).hostname or "").lower()
-    browser_profile = articlex_home() / "browser-profiles" / "ft"
-    if browser_profile.is_dir() and (hostname == "ft.com" or hostname.endswith(".ft.com")):
+    if browser_available:
         providers.append(
             BrowserProfileProvider(
                 browser_profile,
@@ -97,6 +118,6 @@ def resolve_url(
     finally:
         publisher_fetcher.close()
         public_fetcher.close()
-    if result.ok and not no_cache:
+    if result.ok and cache_allowed:
         cache.store(result, cache_policy)
     return result

@@ -54,6 +54,37 @@ def test_cache_corrects_existing_directory_permissions(tmp_path: Path) -> None:
     assert stat.S_IMODE(tmp_path.stat().st_mode) == 0o700
 
 
+def test_cache_is_invalidated_when_access_mode_changes(tmp_path: Path) -> None:
+    cache = ResultCache(tmp_path)
+    authenticated = CachePolicy(
+        min_words=150,
+        third_party=True,
+        providers=(),
+        access_modes=("cookie",),
+    )
+    anonymous = CachePolicy(
+        min_words=150,
+        third_party=True,
+        providers=(),
+        access_modes=(),
+    )
+    result = ResolveResult(
+        ok=True,
+        input_url="https://example.com/story",
+        provider="direct",
+        article=Article(
+            title="Synthetic",
+            markdown="word " * 200,
+            source_url="https://example.com/story",
+            word_count=200,
+            completeness="full",
+        ),
+    )
+    cache.store(result, authenticated)
+
+    assert cache.load(result.input_url, anonymous) is None
+
+
 def test_cache_is_invalidated_when_policy_changes(tmp_path: Path) -> None:
     cache = ResultCache(tmp_path)
     stored_policy = CachePolicy(

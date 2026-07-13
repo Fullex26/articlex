@@ -21,7 +21,8 @@ DNS resolution is repeated at transport dispatch and the connection is made to t
 
 - Prefer the user-controlled `articlex auth ft` browser flow or a `0600` Netscape cookie file.
 - Never commit browser profiles, cookie files, `.env` files, or raw Cookie headers.
-- Raw Cookie-header configuration is not supported. Cookie files retain their Netscape domain/path scope.
+- Cookie files retain Netscape domain, path, expiry, and `Secure` attributes; explicit cookie paths are validated before cache lookup.
+- Authenticated retrievals bypass cache entirely, preventing results from crossing cookie files, accounts, or browser-profile contexts.
 - Authenticated browser profiles are publisher-specific. Chromium pins the exact article hostname to a validated public address, blocks cross-host HTTP(S) subresources, and rejects non-public destinations before dispatch.
 - Third-party providers use a separate cookie-free HTTP client.
 - A browser profile can contain highly sensitive session material. Keep `ARTICLEX_HOME` on encrypted local storage and do not sync it to Git.
