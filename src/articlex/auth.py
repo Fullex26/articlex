@@ -21,7 +21,7 @@ def initialize_browser_profile(site: str, *, profile_dir: Path | None = None) ->
     except ImportError as exc:
         raise RetrievalError("browser support is not installed; install articlex[browser]") from exc
 
-    profile = profile_dir or articlex_home() / "browser-profile"
+    profile = profile_dir or articlex_home() / "browser-profiles" / site
     profile.mkdir(parents=True, exist_ok=True, mode=0o700)
     print(
         "A local Chrome window will open. Sign in using your own subscription, "

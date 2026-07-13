@@ -38,7 +38,7 @@ uv tool install .
 articlex --version
 ```
 
-For the optional authenticated Chrome provider:
+For the optional authenticated Chrome provider (requires Google Chrome installed locally):
 
 ```bash
 uv tool install '.[browser]'
@@ -113,7 +113,7 @@ This restricts retrieval to the publisher and an existing local authenticated-br
 articlex URL --allow-partial
 ```
 
-This is opt-in. Default behavior is fail-closed: full article or no article.
+This is opt-in. Default behavior is fail-closed: full article or no article. When partial output is explicitly allowed, the CLI exits `0`; JSON reports `ok: true` while preserving `article.completeness: "partial"`, and Markdown mode writes a warning to stderr.
 
 ## Publisher subscriptions
 
@@ -131,7 +131,7 @@ articlex auth ft
 A local Chrome window opens. Sign in on the Financial Times page yourself, then return to the terminal and press Enter. `articlex` stores the Chrome profile locally under:
 
 ```text
-$ARTICLEX_HOME/browser-profile
+$ARTICLEX_HOME/browser-profiles/ft
 ```
 
 Subsequent bare-URL runs automatically try that profile after direct retrieval and before third-party services:
@@ -150,9 +150,9 @@ For agents or CI, provide a Netscape-format cookie file through a protected envi
 ARTICLEX_COOKIE_FILE=/secure/path/ft.cookies articlex URL
 ```
 
-Set file permissions to `0600`. An `ARTICLEX_COOKIE` environment variable is also supported for secret-manager injection, but do not place raw cookies in shell history, source code, logs, or issue reports.
+Set file permissions to `0600`. Raw Cookie-header environment variables are intentionally unsupported because an unscoped secret could be sent to an attacker-controlled input host.
 
-Publisher cookies are sent only to the original publisher host. A raw Cookie header is removed before any cross-origin redirect and is never sent to Jina, AccessArticleNow, Wayback, or Archive.today.
+Cookie-file entries retain their Netscape domain and path scope. Authenticated publisher retrieval uses a dedicated HTTP client; Jina, AccessArticleNow, Wayback, and Archive.today use a separate cookie-free client.
 
 ## Provider order
 
@@ -166,7 +166,7 @@ Publisher cookies are sent only to the original publisher host. A raw Cookie hea
 6. Wayback Machine
 7. Archive.today latest Memento
 
-The first candidate that passes completeness validation wins. Provider failures are isolated and recorded.
+Provider order is canonical even when `--provider` filters are supplied. Expected provider/Articlex failures are isolated and recorded; unexpected programming defects propagate through the Python API and are converted to `INTERNAL_ERROR` only at the CLI boundary.
 
 ## Exit codes
 
@@ -175,13 +175,19 @@ The first candidate that passes completeness validation wins. Provider failures 
 | `0` | A complete article was returned, or partial output was explicitly allowed |
 | `2` | No complete representation was found |
 | `3` | Invalid or unsafe URL |
-| `4` | Local configuration or retrieval setup error |
+| `4` | Local configuration, setup, argument, or unexpected internal error |
+
+### Python API failure contract
+
+`resolve_url()` returns a failed `ResolveResult` for ordinary resolution outcomes such as no complete representation or an unavailable requested provider. It raises `InvalidURLError` for unsafe URLs and `ConfigurationError` for invalid numeric configuration. Expected provider `ArticlexError` failures are recorded as attempts; unexpected programming errors propagate to API callers. The CLI catches those unexpected errors at its outer boundary and emits `INTERNAL_ERROR` with exit `4` without exposing exception details in JSON.
 
 ## Security model
 
 - Only `http` and `https` URLs are accepted.
 - URL credentials, localhost, private, loopback, link-local, multicast, and other non-public addresses are rejected.
-- Every redirect target is revalidated.
+- Every redirect target is revalidated and direct HTTP connections are pinned to validated public addresses.
+- Authenticated browser navigation is pinned to the validated article hostname; cross-host HTTP(S) subresources are blocked.
+- Only complete `200 OK` responses are eligible; `206 Partial Content` and other statuses cannot become full articles.
 - Responses are capped at 10 MB and redirects at five hops.
 - Network retries are bounded.
 - Complete-result cache files are created with mode `0600`.
@@ -194,8 +200,16 @@ See [SECURITY.md](SECURITY.md) and [docs/architecture.md](docs/architecture.md).
 
 The exact supplied FT URL is an opt-in live test:
 
+Run the unauthenticated fail-closed contract:
+
 ```bash
-ARTICLEX_RUN_LIVE=1 uv run pytest tests/live/test_ft_live.py -q
+ARTICLEX_RUN_LIVE=1 uv run pytest tests/live/test_ft_live.py::test_target_ft_article_fails_closed_without_authentication -q
+```
+
+Run authenticated success only with a legitimate local FT profile:
+
+```bash
+ARTICLEX_RUN_FT_AUTH=1 uv run pytest tests/live/test_ft_live.py::test_target_ft_article_is_complete_with_authenticated_session -q
 ```
 
 As tested on 2026-07-14 **without an authenticated FT session**:

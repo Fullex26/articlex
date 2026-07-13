@@ -1,5 +1,7 @@
 # articlex MVP implementation plan
 
+> **Historical implementation record:** The shipped CLI uses argparse/dataclasses, `--json`, and versioned private JSON cache files. These supersede the preliminary Typer/Pydantic/SQLite and `--format json` notes below.
+
 > **For Phanessa:** Execute this plan with strict vertical TDD and verify the supplied FT URL end to end.
 
 **Goal:** Build an agent-native CLI where `articlex <URL>` emits the complete accessible article as Markdown and `--format json` emits a stable machine contract.

@@ -12,7 +12,20 @@ Expected title prefix:
 Dubai plans new port
 ```
 
-## Pass criteria
+## Two live contracts
+
+### Unauthenticated fail-closed
+
+```bash
+ARTICLEX_RUN_LIVE=1 uv run pytest \
+  tests/live/test_ft_live.py::test_target_ft_article_fails_closed_without_authentication -q
+```
+
+This must exit successfully only when Articlex returns `NO_COMPLETE_REPRESENTATION` without labelling any candidate full.
+
+### Authenticated success
+
+Pass criteria:
 
 - CLI exit code `0`;
 - `ok: true`;
@@ -22,10 +35,11 @@ Dubai plans new port
 - no subscription-wall, bot-challenge, or CAPTCHA markers;
 - selected provider and all prior attempts appear in JSON provenance.
 
-## Command
+## Authenticated command
 
 ```bash
-ARTICLEX_RUN_LIVE=1 uv run pytest tests/live/test_ft_live.py -q
+ARTICLEX_RUN_FT_AUTH=1 uv run pytest \
+  tests/live/test_ft_live.py::test_target_ft_article_is_complete_with_authenticated_session -q
 ```
 
 Direct CLI evidence:
@@ -69,7 +83,8 @@ Install browser support and create a local subscription session:
 export ARTICLEX_HOME=/Volumes/ClawData/articlex-data
 uv sync --extra browser
 uv run articlex auth ft
-ARTICLEX_RUN_LIVE=1 uv run pytest tests/live/test_ft_live.py -q
+ARTICLEX_RUN_FT_AUTH=1 uv run pytest \
+  tests/live/test_ft_live.py::test_target_ft_article_is_complete_with_authenticated_session -q
 ```
 
 The sign-in is performed by the user in the FT page. Do not put credentials in repository files, terminal arguments, tests, logs, or chat.

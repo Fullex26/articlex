@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.cookiejar
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urljoin
@@ -11,7 +12,7 @@ from urllib.parse import urljoin
 import httpx
 
 from articlex.errors import BodyTooLargeError, RetrievalError
-from articlex.urls import validate_public_url
+from articlex.urls import resolve_public_addresses, validate_public_url
 
 _DEFAULT_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5",
@@ -30,6 +31,73 @@ class FetchResponse:
     duration_ms: int
 
 
+class _PinnedTransport(httpx.BaseTransport):
+    """Connect to a validated IP while preserving the HTTP host and TLS SNI."""
+
+    def __init__(
+        self,
+        inner: httpx.BaseTransport | None = None,
+        *,
+        transport_factory: Callable[[], httpx.BaseTransport] | None = None,
+    ) -> None:
+        if inner is not None and transport_factory is not None:
+            raise ValueError("inner and transport_factory are mutually exclusive")
+        self._fixed_inner = inner
+        self._transport_factory = transport_factory or httpx.HTTPTransport
+        self._host_transports: dict[tuple[str, str, str, int], httpx.BaseTransport] = {}
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        original_url = httpx.URL(validate_public_url(str(request.url)))
+        hostname = original_url.host
+        if not hostname:
+            raise RetrievalError("request URL has no hostname")
+        port = original_url.port or (443 if original_url.scheme == "https" else 80)
+        addresses = resolve_public_addresses(hostname, port)
+        headers = request.headers.copy()
+        headers["Host"] = original_url.netloc.decode("ascii")
+        extensions = dict(request.extensions)
+        extensions["sni_hostname"] = hostname
+        last_error: httpx.ConnectError | httpx.ConnectTimeout | None = None
+        for address in addresses:
+            pinned_url = original_url.copy_with(host=address)
+            pinned_request = httpx.Request(
+                request.method,
+                pinned_url,
+                headers=headers,
+                stream=request.stream,
+                extensions=extensions,
+            )
+            pool_key = (original_url.scheme, hostname, address, port)
+            transport = self._fixed_inner
+            if transport is None:
+                transport = self._host_transports.get(pool_key)
+                if transport is None:
+                    transport = self._transport_factory()
+                    self._host_transports[pool_key] = transport
+            try:
+                response = transport.handle_request(pinned_request)
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                last_error = exc
+                continue
+            return httpx.Response(
+                response.status_code,
+                headers=response.headers,
+                stream=response.stream,
+                extensions=response.extensions,
+                request=request,
+            )
+        if last_error is not None:
+            raise last_error
+        raise RetrievalError("hostname had no usable public addresses")
+
+    def close(self) -> None:
+        if self._fixed_inner is not None:
+            self._fixed_inner.close()
+        for transport in self._host_transports.values():
+            transport.close()
+        self._host_transports.clear()
+
+
 class HttpFetcher:
     def __init__(
         self,
@@ -38,16 +106,16 @@ class HttpFetcher:
         max_bytes: int = 10_000_000,
         max_redirects: int = 5,
         cookie_file: str | Path | None = None,
-        cookie_header: str | None = None,
     ) -> None:
         self.timeout = timeout
         self.max_bytes = max_bytes
         self.max_redirects = max_redirects
-        self.cookie_header = cookie_header
+
         self.client = httpx.Client(
             timeout=httpx.Timeout(timeout),
             follow_redirects=False,
             headers=_DEFAULT_HEADERS,
+            transport=_PinnedTransport(),
         )
         if cookie_file:
             self._load_cookie_file(Path(cookie_file))
@@ -78,7 +146,6 @@ class HttpFetcher:
         url: str,
         *,
         headers: dict[str, str] | None = None,
-        send_cookie_header: bool = False,
         retries: int = 1,
     ) -> FetchResponse:
         start = time.monotonic()
@@ -88,7 +155,6 @@ class HttpFetcher:
                 response = self._get_once(
                     url,
                     headers=headers,
-                    send_cookie_header=send_cookie_header,
                 )
                 if response.status_code not in {429, 500, 502, 503, 504} or retry == retries:
                     response.duration_ms = int((time.monotonic() - start) * 1000)
@@ -107,21 +173,13 @@ class HttpFetcher:
         url: str,
         *,
         headers: dict[str, str] | None,
-        send_cookie_header: bool,
     ) -> FetchResponse:
         requested_url = validate_public_url(url)
         current = requested_url
         request_headers = dict(headers or {})
-        initial_hostname = httpx.URL(requested_url).host
-        if self.cookie_header and send_cookie_header:
-            request_headers["Cookie"] = self.cookie_header
-
         for redirect_number in range(self.max_redirects + 1):
             current = validate_public_url(current)
-            current_headers = dict(request_headers)
-            if httpx.URL(current).host != initial_hostname:
-                current_headers.pop("Cookie", None)
-            with self.client.stream("GET", current, headers=current_headers) as response:
+            with self.client.stream("GET", current, headers=request_headers) as response:
                 if response.is_redirect:
                     location = response.headers.get("location")
                     if not location:

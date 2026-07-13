@@ -61,6 +61,19 @@ def _reject_non_public_ip(address: str) -> None:
         raise InvalidURLError(f"URL resolves to a private or non-public address: {ip}")
 
 
+def resolve_public_addresses(hostname: str, port: int) -> list[str]:
+    try:
+        records = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise InvalidURLError(f"hostname could not be resolved: {hostname}") from exc
+    addresses = list(dict.fromkeys(str(record[4][0]) for record in records))
+    if not addresses:
+        raise InvalidURLError(f"hostname could not be resolved: {hostname}")
+    for address in addresses:
+        _reject_non_public_ip(address)
+    return addresses
+
+
 def validate_public_url(value: str) -> str:
     normalized = normalize_url(value)
     parsed = urlsplit(normalized)
@@ -74,16 +87,8 @@ def validate_public_url(value: str) -> str:
     except ValueError:
         pass
 
-    try:
-        addresses = socket.getaddrinfo(
-            hostname,
-            parsed.port or (443 if parsed.scheme == "https" else 80),
-            type=socket.SOCK_STREAM,
-        )
-    except socket.gaierror as exc:
-        raise InvalidURLError(f"hostname could not be resolved: {hostname}") from exc
-    if not addresses:
-        raise InvalidURLError(f"hostname could not be resolved: {hostname}")
-    for record in addresses:
-        _reject_non_public_ip(str(record[4][0]))
+    resolve_public_addresses(
+        hostname,
+        parsed.port or (443 if parsed.scheme == "https" else 80),
+    )
     return normalized

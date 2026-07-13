@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from articlex.errors import ArticlexError
 from articlex.models import Article, Attempt, ResolveResult
 from articlex.providers import Provider
 
@@ -17,7 +18,7 @@ class Resolver:
         for provider in self.providers:
             try:
                 candidate = provider.retrieve(url)
-            except Exception as exc:  # Provider isolation is part of the contract.
+            except ArticlexError as exc:
                 attempts.append(
                     Attempt(
                         provider=provider.name,
@@ -28,9 +29,9 @@ class Resolver:
                 continue
             attempts.append(candidate.attempt)
             article = candidate.article
-            if article is None:
+            if article is None or candidate.attempt.status not in {"success", "partial"}:
                 continue
-            if article.completeness == "full":
+            if article.completeness == "full" and candidate.attempt.status == "success":
                 return ResolveResult(
                     ok=True,
                     input_url=url,
