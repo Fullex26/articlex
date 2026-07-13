@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "articlex"
+version = "0.1.0"
+description = "Agent-native article resolver and extraction CLI"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Jordan Fuller" }]
+dependencies = [
+  "httpx>=0.28,<1",
+  "platformdirs>=4.3,<5",
+  "trafilatura>=2.0,<3",
+]
+
+[project.optional-dependencies]
+browser = ["playwright>=1.52,<2"]
+dev = [
+  "pytest>=8.3,<10",
+  "pytest-cov>=6,<8",
+  "ruff>=0.12,<1",
+  "mypy>=1.16,<2",
+  "build>=1.2,<2",
+]
+
+[project.scripts]
+articlex = "articlex.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/articlex"]
+
+[tool.pytest.ini_options]
+addopts = "-ra"
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+  "live: opt-in network acceptance tests",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+packages = ["articlex"]
+
+[[tool.mypy.overrides]]
+module = ["lxml.*", "playwright.*"]
+ignore_missing_imports = true

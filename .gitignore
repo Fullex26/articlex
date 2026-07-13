@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+.artifacts/
+*.egg-info/
+.venv/
+
+# articlex runtime data
+.articlex/
+.cache/
+*.sqlite3
+
+# Credentials and browser state
+.env
+*.cookies
+cookies.txt
+browser-profile/
+playwright-report/
