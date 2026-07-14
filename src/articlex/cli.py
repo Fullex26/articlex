@@ -7,10 +7,11 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Never
 
 from articlex import __version__
 from articlex.auth import initialize_browser_profile
-from articlex.errors import ArticlexError, InvalidURLError
+from articlex.errors import ArticlexError, ConfigurationError, InvalidURLError
 from articlex.models import ResolveResult
 from articlex.service import resolve_url
 
@@ -19,8 +20,13 @@ _EXIT_INVALID_URL = 3
 _EXIT_INTERNAL = 4
 
 
+class _ArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> Never:
+        raise ConfigurationError(message)
+
+
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="articlex",
         description="Resolve an article URL and print a complete, clean representation.",
     )
@@ -65,9 +71,13 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _auth_main(args: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="articlex auth")
+    parser = _ArgumentParser(prog="articlex auth")
     parser.add_argument("site", choices=["ft"])
-    parsed = parser.parse_args(list(args))
+    try:
+        parsed = parser.parse_args(list(args))
+    except ConfigurationError as exc:
+        print(f"articlex auth: {exc}", file=sys.stderr)
+        return _EXIT_INTERNAL
     try:
         profile = initialize_browser_profile(parsed.site)
     except ArticlexError as exc:
@@ -95,14 +105,41 @@ def _print_explanation(result: ResolveResult) -> None:
         print(f"{attempt.provider}: {attempt.status} — {detail}", file=sys.stderr)
 
 
+def _failure_result(input_url: str | None, code: str, message: str) -> ResolveResult:
+    return ResolveResult(
+        ok=False,
+        input_url=input_url or "",
+        error_code=code,
+        error_message=message,
+    )
+
+
+def _print_failure(result: ResolveResult, *, json_mode: bool) -> None:
+    if json_mode:
+        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(f"articlex: {result.error_message}", file=sys.stderr)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(argv) if argv is not None else sys.argv[1:]
     if args and args[0] == "auth":
         return _auth_main(args[1:])
 
     parser = _parser()
-    parsed = parser.parse_args(args)
     try:
+        parsed = parser.parse_args(args)
+    except ConfigurationError as exc:
+        _print_failure(
+            _failure_result(None, "CONFIGURATION_ERROR", str(exc)),
+            json_mode="--json" in args,
+        )
+        return _EXIT_INTERNAL
+    try:
+        if parsed.timeout <= 0:
+            raise ConfigurationError("timeout must be greater than zero")
+        if parsed.min_words < 1:
+            raise ConfigurationError("min-words must be at least one")
         url = _input_url(parsed.url)
         result = resolve_url(
             url,
@@ -114,32 +151,49 @@ def main(argv: Sequence[str] | None = None) -> int:
             provider_names=parsed.providers,
         )
     except InvalidURLError as exc:
-        if parsed.json:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "input_url": parsed.url,
-                        "article": None,
-                        "attempts": [],
-                        "error": {"code": "INVALID_URL", "message": str(exc)},
-                    },
-                    ensure_ascii=False,
-                )
-            )
-        else:
-            print(f"articlex: {exc}", file=sys.stderr)
+        _print_failure(
+            _failure_result(parsed.url, "INVALID_URL", str(exc)),
+            json_mode=parsed.json,
+        )
         return _EXIT_INVALID_URL
     except ArticlexError as exc:
-        print(f"articlex: {exc}", file=sys.stderr)
+        code = "CONFIGURATION_ERROR" if isinstance(exc, ConfigurationError) else "SETUP_ERROR"
+        _print_failure(
+            _failure_result(parsed.url, code, str(exc)),
+            json_mode=parsed.json,
+        )
+        return _EXIT_INTERNAL
+    except Exception:
+        _print_failure(
+            _failure_result(
+                parsed.url,
+                "INTERNAL_ERROR",
+                "An unexpected internal error occurred",
+            ),
+            json_mode=parsed.json,
+        )
+        return _EXIT_INTERNAL
+
+    if not result.ok and result.error_code == "UNKNOWN_PROVIDER":
+        _print_failure(result, json_mode=parsed.json)
         return _EXIT_INTERNAL
 
     if parsed.explain:
         _print_explanation(result)
     if parsed.json:
-        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+        rendered = result
+        if parsed.allow_partial and result.article and not result.ok:
+            rendered = ResolveResult(
+                ok=True,
+                input_url=result.input_url,
+                provider=result.provider,
+                article=result.article,
+                attempts=result.attempts,
+                cached=result.cached,
+            )
+        print(json.dumps(rendered.to_dict(), ensure_ascii=False, indent=2))
         if not result.ok and not (parsed.allow_partial and result.article):
-            return _EXIT_NO_COMPLETE
+            return _EXIT_INTERNAL if result.error_code == "UNKNOWN_PROVIDER" else _EXIT_NO_COMPLETE
     elif result.ok and result.article:
         print(result.article.markdown)
     elif parsed.allow_partial and result.article:
@@ -154,7 +208,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"articlex: {result.error_message or 'article retrieval failed'}",
             file=sys.stderr,
         )
-        _print_explanation(result)
+        if not parsed.explain:
+            _print_explanation(result)
         return _EXIT_NO_COMPLETE
     return 0
 

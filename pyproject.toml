@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "articlex"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Agent-native article resolver and extraction CLI"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,6 +12,7 @@ license = { text = "MIT" }
 authors = [{ name = "Jordan Fuller" }]
 dependencies = [
   "httpx>=0.28,<1",
+  "lxml>=5,<7",
   "platformdirs>=4.3,<5",
   "trafilatura>=2.0,<3",
 ]
@@ -28,6 +29,9 @@ dev = [
 
 [project.scripts]
 articlex = "articlex.cli:main"
+
+[tool.hatch.version]
+path = "src/articlex/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/articlex"]

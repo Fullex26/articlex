@@ -26,6 +26,15 @@ _PAYWALL_MARKERS = (
     "purchase a subscription",
     "this article is for subscribers",
     "sign in to continue reading",
+    "available exclusively to subscribers",
+    "subscribe for access",
+    "join our membership to read",
+    "access unavailable",
+    "subscriber access",
+)
+_PAYWALL_ACTION = re.compile(
+    r"\b(?:log\s*in|sign\s*in|register|subscribe|join)\b.{0,40}\b(?:read|access|unlock)\b",
+    flags=re.IGNORECASE,
 )
 
 
@@ -82,6 +91,32 @@ def _visible_html_text(raw_html: str) -> str:
     return " ".join(part.strip() for part in tree.itertext() if part.strip())
 
 
+def _has_article_structure(raw_html: str) -> bool:
+    try:
+        tree = lxml_html.fromstring(raw_html)
+    except (ValueError, TypeError):
+        return False
+    if tree.xpath("//article | //*[@itemprop='articleBody']"):
+        return True
+    substantive_paragraphs = 0
+    for paragraph in tree.xpath("//p"):
+        text = " ".join(part.strip() for part in paragraph.itertext() if part.strip())
+        if _words(text) >= 20:
+            substantive_paragraphs += 1
+    if substantive_paragraphs >= 3:
+        return True
+    legacy_blocks = re.split(r"(?:<br\s*/?>\s*){2,}", raw_html, flags=re.IGNORECASE)
+    substantive_blocks = 0
+    for block in legacy_blocks:
+        try:
+            text = lxml_html.fromstring(f"<div>{block}</div>").text_content()
+        except (ValueError, TypeError):
+            continue
+        if _words(text) >= 20:
+            substantive_blocks += 1
+    return substantive_blocks >= 3
+
+
 def _classify(
     markdown: str,
     raw_source: str,
@@ -94,7 +129,7 @@ def _classify(
     if any(marker in combined for marker in _BLOCK_MARKERS):
         warnings.append("bot_challenge")
         return "blocked", warnings, count
-    if any(marker in combined for marker in _PAYWALL_MARKERS):
+    if any(marker in combined for marker in _PAYWALL_MARKERS) or _PAYWALL_ACTION.search(combined):
         warnings.append("subscription_wall")
         return "blocked", warnings, count
     if not markdown.strip():
@@ -151,6 +186,9 @@ def extract_html(
         _visible_html_text(raw_html),
         min_words=min_words,
     )
+    if completeness == "full" and not _has_article_structure(raw_html):
+        completeness = "partial"
+        warnings.append("no_article_structure")
     return Article(
         title=str(title).strip(),
         markdown=markdown.strip(),

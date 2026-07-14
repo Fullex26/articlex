@@ -11,18 +11,20 @@ Report vulnerabilities privately to the repository owner. Do not include session
 - permits only HTTP(S);
 - rejects credentials embedded in URLs;
 - rejects localhost and non-public IP ranges;
-- resolves hostnames before requests;
+- resolves hostnames and pins each connection to a validated public IP while preserving HTTP Host and TLS SNI;
 - revalidates every redirect target;
 - bounds redirects, response size, timeouts, and retries.
 
-DNS resolution and connection establishment are separate operations in the current HTTP stack. Deployments processing adversarial URLs at service scale should add network-level egress controls as a second SSRF boundary.
+DNS resolution is repeated at transport dispatch and the connection is made to that validated public IP, closing the application-level DNS-rebinding window. Deployments processing adversarial URLs at service scale should still add network-level egress controls as defense in depth.
 
 ## Cookie and authenticated-browser safety
 
 - Prefer the user-controlled `articlex auth ft` browser flow or a `0600` Netscape cookie file.
 - Never commit browser profiles, cookie files, `.env` files, or raw Cookie headers.
-- Raw publisher Cookie headers are attached only to the original direct request host and removed on cross-origin redirects.
-- Third-party providers never receive the raw Cookie header.
+- Cookie files retain Netscape domain, path, expiry, and `Secure` attributes; explicit cookie paths are validated before cache lookup.
+- Authenticated retrievals bypass cache entirely, preventing results from crossing cookie files, accounts, or browser-profile contexts.
+- Authenticated browser profiles are publisher-specific. Chromium pins the exact article hostname to a validated public address, blocks cross-host HTTP(S) subresources, and rejects non-public destinations before dispatch.
+- Third-party providers use a separate cookie-free HTTP client.
 - A browser profile can contain highly sensitive session material. Keep `ARTICLEX_HOME` on encrypted local storage and do not sync it to Git.
 
 ## Third-party disclosure

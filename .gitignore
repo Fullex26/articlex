@@ -9,6 +9,7 @@ htmlcov/
 dist/
 build/
 .artifacts/
+.release-artifacts/
 *.egg-info/
 .venv/
 
@@ -22,4 +23,5 @@ build/
 *.cookies
 cookies.txt
 browser-profile/
+browser-profiles/
 playwright-report/

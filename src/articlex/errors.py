@@ -13,5 +13,9 @@ class RetrievalError(ArticlexError):
     """Raised when a provider cannot retrieve a representation."""
 
 
+class ConfigurationError(ArticlexError):
+    """Raised when CLI or application configuration is invalid."""
+
+
 class BodyTooLargeError(RetrievalError):
     """Raised when a response exceeds the configured byte limit."""

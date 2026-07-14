@@ -21,10 +21,10 @@ wheels = [
 
 [[package]]
 name = "articlex"
-version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
+    { name = "lxml" },
     { name = "platformdirs" },
     { name = "trafilatura" },
 ]
@@ -45,6 +45,7 @@ dev = [
 requires-dist = [
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.2,<2" },
     { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "lxml", specifier = ">=5,<7" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.16,<2" },
     { name = "platformdirs", specifier = ">=4.3,<5" },
     { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.52,<2" },

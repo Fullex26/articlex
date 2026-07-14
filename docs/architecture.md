@@ -21,12 +21,12 @@ CLI
 
 | Module | Responsibility |
 |---|---|
-| `urls.py` | Normalize URLs, remove common tracking parameters, reject unsafe destinations |
-| `fetch.py` | Manual redirects, bounded retries/body size, cookie isolation |
+| `urls.py` | Normalize URLs without changing query semantics; reject unsafe destinations |
+| `fetch.py` | Manual redirects, validated-IP connection pinning, bounded retries/body size, cookie isolation |
 | `providers.py` | Direct, browser, Jina, RemovePaywalls proxy, Wayback, Archive.today adapters |
 | `extract.py` | HTML/Markdown extraction, metadata, challenge/paywall detection, word threshold |
-| `resolver.py` | Provider isolation, first-full selection, best-partial diagnostics |
-| `cache.py` | Private local cache of complete results only |
+| `resolver.py` | Isolate expected provider errors, select first full result, retain best partial diagnostics |
+| `cache.py` | Private, policy-aware local cache of anonymous complete results only |
 | `service.py` | Application wiring and provider policy |
 | `cli.py` | Stable stdout/stderr, JSON contract, exit codes, stdin |
 | `auth.py` | User-controlled local Chrome profile setup |
@@ -57,7 +57,7 @@ Publisher credentials are not provider inputs. The supported authenticated paths
 1. domain-scoped cookies on the direct publisher request; or
 2. a local persistent Chrome profile controlled by the user.
 
-The authenticated browser runs before URL-disclosing third-party providers. Raw Cookie headers are never forwarded cross-origin.
+The authenticated browser is enabled only for an explicit publisher-domain profile (`browser-profiles/ft` for `ft.com`). It pins Chromium DNS for the exact validated article hostname, blocks cross-host HTTP(S) requests, rejects non-public destinations, and prevents navigation outside that host. This deliberately trades some third-party page assets for a closed network boundary. Raw Cookie-header configuration is unsupported; domain-scoped cookie files are never loaded into third-party provider clients.
 
 ## Extension points
 
