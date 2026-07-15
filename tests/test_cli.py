@@ -32,6 +32,21 @@ def test_version_matches_project_metadata() -> None:
     assert __version__ == "0.1.1"
 
 
+def test_no_evidence_archive_reaches_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    received: dict[str, object] = {}
+
+    def resolve(*_args: object, **kwargs: object) -> ResolveResult:
+        received.update(kwargs)
+        return success_result()
+
+    monkeypatch.setattr(cli, "resolve_url", resolve)
+
+    assert cli.main(["https://example.com/story", "--no-evidence-archive"]) == 0
+    assert received["no_evidence_archive"] is True
+
+
 def test_bare_url_prints_markdown(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

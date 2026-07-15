@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import os
+from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from articlex.cache import CachePolicy, ResultCache, articlex_home
 from articlex.errors import ConfigurationError, RetrievalError
+from articlex.evidence import EvidenceArchive, EvidencePolicy, RetentionEligibility
 from articlex.fetch import HttpFetcher
-from articlex.models import ResolveResult
+from articlex.models import Attempt, EvidenceSnapshot, ResolveResult
 from articlex.providers import (
     ArchiveTodayProvider,
     BrowserProfileProvider,
@@ -23,6 +26,28 @@ from articlex.resolver import Resolver
 from articlex.urls import validate_public_url
 
 
+def _now_utc() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _result_from_evidence(snapshot: EvidenceSnapshot, input_url: str) -> ResolveResult:
+    return ResolveResult(
+        ok=True,
+        input_url=input_url,
+        provider=snapshot.provider,
+        article=snapshot.article,
+        attempts=[
+            Attempt(
+                provider="evidence-archive",
+                status="cache_hit",
+                url=snapshot.input_url,
+                final_url=snapshot.canonical_url,
+            )
+        ],
+        cached=True,
+    )
+
+
 def resolve_url(
     url: str,
     *,
@@ -30,6 +55,7 @@ def resolve_url(
     min_words: int = 150,
     cookie_file: str | Path | None = None,
     no_cache: bool = False,
+    no_evidence_archive: bool = False,
     third_party: bool = True,
     provider_names: list[str] | None = None,
 ) -> ResolveResult:
@@ -59,6 +85,46 @@ def resolve_url(
         )
         if enabled
     )
+    available_provider_names = {"direct"}
+    if browser_available:
+        available_provider_names.add("authenticated-browser")
+    if third_party:
+        available_provider_names.update(
+            {"jina-reader", "removepaywalls-proxy", "wayback", "archive-today"}
+        )
+    missing_providers = requested_providers - available_provider_names
+    if missing_providers:
+        return ResolveResult(
+            ok=False,
+            input_url=normalized,
+            error_code="UNKNOWN_PROVIDER",
+            error_message=(
+                f"Unknown or unavailable providers: {', '.join(sorted(missing_providers))}"
+            ),
+        )
+
+    evidence_policy = EvidencePolicy(
+        min_words=min_words,
+        third_party=third_party,
+        providers=frozenset(requested_providers),
+    )
+    retention_eligibility = RetentionEligibility(
+        eligible=not access_modes,
+        access_class="direct_public",
+        reason="direct unauthenticated public provider result",
+    )
+    evidence_archive: EvidenceArchive | None = None
+    evidence_allowed = not no_evidence_archive and retention_eligibility.eligible
+    if evidence_allowed:
+        try:
+            evidence_archive = EvidenceArchive(articlex_home() / "evidence", now=_now_utc)
+            snapshot = evidence_archive.load(normalized, evidence_policy)
+        except (OSError, RetrievalError, ValueError):
+            evidence_archive = None
+        else:
+            if snapshot:
+                return _result_from_evidence(snapshot, normalized)
+
     cache = ResultCache()
     cache_policy = CachePolicy(
         min_words=min_words,
@@ -100,24 +166,16 @@ def resolve_url(
         )
 
     if provider_names:
-        requested = set(provider_names)
-        providers = [provider for provider in providers if provider.name in requested]
-        missing = requested - {provider.name for provider in providers}
-        if missing:
-            publisher_fetcher.close()
-            public_fetcher.close()
-            return ResolveResult(
-                ok=False,
-                input_url=normalized,
-                error_code="UNKNOWN_PROVIDER",
-                error_message=f"Unknown or unavailable providers: {', '.join(sorted(missing))}",
-            )
+        providers = [provider for provider in providers if provider.name in requested_providers]
 
     try:
         result = Resolver(providers=providers).resolve(normalized)
     finally:
         publisher_fetcher.close()
         public_fetcher.close()
+    if result.ok and evidence_archive is not None:
+        with suppress(OSError, RetrievalError, ValueError):
+            evidence_archive.store(result, eligibility=retention_eligibility)
     if result.ok and cache_allowed:
         cache.store(result, cache_policy)
     return result

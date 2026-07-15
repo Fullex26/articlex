@@ -9,6 +9,7 @@ Given one public HTTP(S) article URL, return the first complete accessible repre
 ```text
 CLI
   -> URL normalization and SSRF validation
+  -> private evidence archive (directly fetched public snapshots)
   -> complete-result cache
   -> ordered provider adapters
   -> bounded HTTP/browser retrieval
@@ -26,6 +27,7 @@ CLI
 | `providers.py` | Direct, browser, Jina, RemovePaywalls proxy, Wayback, Archive.today adapters |
 | `extract.py` | HTML/Markdown extraction, metadata, challenge/paywall detection, word threshold |
 | `resolver.py` | Isolate expected provider errors, select first full result, retain best partial diagnostics |
+| `evidence.py` | Local immutable, content-addressed snapshots of directly fetched public complete results |
 | `cache.py` | Private, policy-aware local cache of anonymous complete results only |
 | `service.py` | Application wiring and provider policy |
 | `cli.py` | Stable stdout/stderr, JSON contract, exit codes, stdin |
@@ -49,6 +51,10 @@ Provider exceptions are isolated so one failed dependency does not abort the pip
 A candidate is `blocked` when known security-verification or subscription-wall markers appear. It is `partial` when a body exists but is below `--min-words`. Only a `full` candidate is returned by default.
 
 This is deliberately precision-first. The live test should optimize for not falsely claiming `full`, rather than maximizing the amount of text returned.
+
+## Evidence archive boundary
+
+The evidence archive is local-only and never serves a network API. It stores only complete direct-provider results obtained without cookie or browser authentication; third-party reader/proxy results are deliberately excluded. Snapshot payloads are immutable/content-addressed; URL indexes are private mutable pointers to the latest valid snapshot. A corrupt index or snapshot fails closed and resolution continues through the normal pipeline. `--no-evidence-archive` bypasses both reading and writing this layer.
 
 ## Authentication boundary
 
