@@ -107,6 +107,22 @@ articlex URL --no-third-party
 
 This restricts retrieval to the publisher and an existing local authenticated-browser profile. By default, failed direct retrieval can disclose the requested URL to Jina Reader, the RemovePaywalls-selected proxy, Wayback, and Archive.today.
 
+### Private evidence archive
+
+By default, Articlex checks a local, private evidence archive before any network retrieval. Every successful **directly fetched public** full resolution is stored as an immutable, content-addressed JSON snapshot under:
+
+```text
+$ARTICLEX_HOME/evidence/
+```
+
+A snapshot preserves the original and canonical URL, selected provider, provider attempts, capture timestamp, extracted Markdown, and completeness metadata. It is a local evidence cache for material already legitimately accessible—not a public service, paywall bypass, anti-bot workaround, or substitute for publisher access.
+
+Cookie-authenticated and browser-authenticated retrievals never read from or write to this archive in v1. Use a fresh network path when required:
+
+```bash
+articlex URL --no-evidence-archive
+```
+
 ### Best partial body
 
 ```bash

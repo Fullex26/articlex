@@ -39,6 +39,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-cache", action="store_true", help="Bypass the local cache")
     parser.add_argument(
+        "--no-evidence-archive",
+        action="store_true",
+        help="Do not read from or write to the local evidence archive",
+    )
+    parser.add_argument(
         "--no-third-party",
         action="store_true",
         help="Do not disclose the URL to reader or archive services",
@@ -147,6 +152,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             min_words=parsed.min_words,
             cookie_file=parsed.cookie_file,
             no_cache=parsed.no_cache,
+            no_evidence_archive=parsed.no_evidence_archive,
             third_party=not parsed.no_third_party,
             provider_names=parsed.providers,
         )

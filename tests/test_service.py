@@ -8,7 +8,8 @@ import pytest
 
 from articlex import service
 from articlex.errors import RetrievalError
-from articlex.models import Article, ResolveResult
+from articlex.evidence import EvidenceArchive
+from articlex.models import Article, Attempt, ResolveResult
 
 
 class RecordingFetcher:
@@ -41,6 +42,209 @@ def public_dns(*_args: object, **_kwargs: object) -> list[tuple[object, ...]]:
     import socket
 
     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+
+
+def test_archive_hit_does_not_bypass_unknown_provider_validation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    stored_result = ResolveResult(
+        ok=True,
+        input_url="https://example.com/story",
+        provider="direct",
+        article=Article(
+            title="Archived public article",
+            markdown="word " * 200,
+            source_url="https://example.com/story",
+            canonical_url="https://example.com/canonical-story",
+            word_count=200,
+            completeness="full",
+        ),
+    )
+    EvidenceArchive(
+        tmp_path / "evidence",
+        now=lambda: "2026-07-15T00:00:00+00:00",
+    ).store(stored_result)
+
+    monkeypatch.setattr(service, "articlex_home", lambda: tmp_path)
+    monkeypatch.setattr(socket, "getaddrinfo", public_dns)
+
+    result = service.resolve_url(
+        "https://example.com/story",
+        no_cache=True,
+        third_party=False,
+        provider_names=["direct", "unknown-provider"],
+    )
+
+    assert result.ok is False
+    assert result.error_code == "UNKNOWN_PROVIDER"
+
+
+def test_evidence_archive_hit_skips_network_retrieval(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    stored_result = ResolveResult(
+        ok=True,
+        input_url="https://example.com/story",
+        provider="direct",
+        article=Article(
+            title="Archived public article",
+            markdown="word " * 200,
+            source_url="https://example.com/story",
+            canonical_url="https://example.com/canonical-story",
+            word_count=200,
+            completeness="full",
+        ),
+        attempts=[Attempt(provider="direct", status="success", http_status=200)],
+    )
+    EvidenceArchive(
+        tmp_path / "evidence",
+        now=lambda: "2026-07-15T00:00:00+00:00",
+    ).store(stored_result)
+
+    class ForbiddenFetcher:
+        def __init__(self, **_kwargs: object) -> None:
+            raise AssertionError("network retrieval must not be constructed on an archive hit")
+
+    monkeypatch.setattr(service, "articlex_home", lambda: tmp_path)
+    monkeypatch.setattr(service, "HttpFetcher", ForbiddenFetcher)
+    monkeypatch.setattr(socket, "getaddrinfo", public_dns)
+
+    result = service.resolve_url(
+        "https://example.com/story",
+        no_cache=True,
+        third_party=False,
+    )
+
+    assert result.ok is True
+    assert result.cached is True
+    assert result.provider == "direct"
+    assert result.attempts[0].provider == "evidence-archive"
+    assert result.attempts[0].status == "cache_hit"
+    assert result.article is not None
+    assert result.article.title == "Archived public article"
+
+
+def test_evidence_write_failure_does_not_hide_successful_resolution(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    resolved = ResolveResult(
+        ok=True,
+        input_url="https://example.com/story",
+        provider="direct",
+        article=Article(
+            title="Fresh public article",
+            markdown="word " * 200,
+            source_url="https://example.com/story",
+            canonical_url="https://example.com/canonical-story",
+            word_count=200,
+            completeness="full",
+        ),
+    )
+
+    class SuccessfulResolver:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def resolve(self, _url: str) -> ResolveResult:
+            return resolved
+
+    class FailingEvidenceArchive:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            pass
+
+        def load(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def store(self, *_args: object, **_kwargs: object) -> None:
+            raise OSError("disk unavailable")
+
+    monkeypatch.setattr(service, "articlex_home", lambda: tmp_path)
+    monkeypatch.setattr(service, "EvidenceArchive", FailingEvidenceArchive)
+    monkeypatch.setattr(service, "HttpFetcher", RecordingFetcher)
+    monkeypatch.setattr(service, "Resolver", SuccessfulResolver)
+    monkeypatch.setattr(socket, "getaddrinfo", public_dns)
+
+    result = service.resolve_url(
+        "https://example.com/story",
+        no_cache=True,
+        third_party=False,
+    )
+
+    assert result is resolved
+    assert result.ok is True
+
+
+def test_successful_anonymous_resolution_is_saved_to_evidence_archive(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    resolved = ResolveResult(
+        ok=True,
+        input_url="https://example.com/story",
+        provider="direct",
+        article=Article(
+            title="Fresh public article",
+            markdown="word " * 200,
+            source_url="https://example.com/story",
+            canonical_url="https://example.com/canonical-story",
+            word_count=200,
+            completeness="full",
+        ),
+    )
+
+    class SuccessfulResolver:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def resolve(self, _url: str) -> ResolveResult:
+            return resolved
+
+    monkeypatch.setattr(service, "articlex_home", lambda: tmp_path)
+    monkeypatch.setattr(service, "HttpFetcher", RecordingFetcher)
+    monkeypatch.setattr(service, "Resolver", SuccessfulResolver)
+    monkeypatch.setattr(socket, "getaddrinfo", public_dns)
+
+    result = service.resolve_url(
+        "https://example.com/story",
+        no_cache=True,
+        third_party=False,
+    )
+
+    assert result is resolved
+    stored = EvidenceArchive(tmp_path / "evidence", now=lambda: "unused").load(
+        "https://example.com/story"
+    )
+    assert stored is not None
+    assert stored.article.title == "Fresh public article"
+
+
+def test_authenticated_request_bypasses_evidence_archive(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cookie_file = tmp_path / "cookies.txt"
+    cookie_file.write_text("# Netscape HTTP Cookie File\n")
+
+    class ForbiddenEvidenceArchive:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            raise AssertionError("authenticated requests must not access evidence storage")
+
+    monkeypatch.setattr(service, "EvidenceArchive", ForbiddenEvidenceArchive)
+    monkeypatch.setattr(service, "HttpFetcher", RecordingFetcher)
+    monkeypatch.setattr(service, "Resolver", StubResolver)
+    monkeypatch.setattr(socket, "getaddrinfo", public_dns)
+
+    result = service.resolve_url(
+        "https://example.com/story",
+        cookie_file=cookie_file,
+        no_cache=True,
+        third_party=False,
+    )
+
+    assert result.ok is False
 
 
 def test_authenticated_profile_is_not_used_for_unrelated_hosts(
