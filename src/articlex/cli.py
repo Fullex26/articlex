@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import http.cookiejar
 import json
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Never
+from typing import Any, Never
 
 from articlex import __version__
 from articlex.auth import initialize_browser_profile
+from articlex.batch import BatchInputError, read_urls, resolve_batch
 from articlex.errors import ArticlexError, ConfigurationError, InvalidURLError
 from articlex.models import ResolveResult
 from articlex.service import resolve_url
@@ -18,6 +21,15 @@ from articlex.service import resolve_url
 _EXIT_NO_COMPLETE = 2
 _EXIT_INVALID_URL = 3
 _EXIT_INTERNAL = 4
+_MAX_BATCH_INPUT_BYTES = 64 * 1024
+_BATCH_PROVIDER_NAMES = {
+    "direct",
+    "authenticated-browser",
+    "jina-reader",
+    "removepaywalls-proxy",
+    "wayback",
+    "archive-today",
+}
 
 
 class _ArgumentParser(argparse.ArgumentParser):
@@ -75,6 +87,47 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _batch_parser() -> argparse.ArgumentParser:
+    parser = _ArgumentParser(
+        prog="articlex batch",
+        description="Resolve a bounded URL shortlist and emit one JSON result per input line.",
+    )
+    parser.add_argument("--jsonl", action="store_true", help="Emit one JSON result per input line")
+    parser.add_argument("--input", type=Path, help="Read one URL per line from a file")
+    parser.add_argument(
+        "--max-items",
+        type=int,
+        default=20,
+        help="Maximum input URLs (default: 20)",
+    )
+    parser.add_argument("--no-cache", action="store_true", help="Bypass the local cache")
+    parser.add_argument(
+        "--no-evidence-archive",
+        action="store_true",
+        help="Do not read from or write to the local evidence archive",
+    )
+    parser.add_argument(
+        "--no-third-party",
+        action="store_true",
+        help="Do not disclose URLs to reader or archive services",
+    )
+    parser.add_argument("--cookie-file", type=Path, help="Netscape-format cookie file")
+    parser.add_argument(
+        "--provider",
+        action="append",
+        dest="providers",
+        help="Restrict to a provider name; may be supplied more than once",
+    )
+    parser.add_argument("--timeout", type=float, default=30.0, help="Per-request timeout")
+    parser.add_argument(
+        "--min-words",
+        type=int,
+        default=150,
+        help="Minimum words required before declaring an article complete",
+    )
+    return parser
+
+
 def _auth_main(args: Sequence[str]) -> int:
     parser = _ArgumentParser(prog="articlex auth")
     parser.add_argument("site", choices=["ft"])
@@ -89,6 +142,90 @@ def _auth_main(args: Sequence[str]) -> int:
         print(f"articlex: {exc}", file=sys.stderr)
         return _EXIT_INTERNAL
     print(f"Saved local browser session in {profile}")
+    return 0
+
+
+def _read_batch_input(input_file: Path | None) -> str:
+    payload: bytes | str | Any
+    if input_file is not None:
+        with input_file.open("rb") as handle:
+            payload = handle.read(_MAX_BATCH_INPUT_BYTES + 1)
+    else:
+        if sys.stdin is None:
+            raise BatchInputError("batch input is unavailable")
+        stream = getattr(sys.stdin, "buffer", sys.stdin)
+        try:
+            payload = stream.read(_MAX_BATCH_INPUT_BYTES + 1)
+        except TypeError:
+            payload = stream.read()
+        except (AttributeError, OSError, ValueError) as exc:
+            raise BatchInputError("batch input is unavailable") from exc
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    if not isinstance(payload, bytes):
+        raise BatchInputError("batch input must be text")
+    if len(payload) > _MAX_BATCH_INPUT_BYTES:
+        raise BatchInputError(f"batch exceeds maximum input size ({_MAX_BATCH_INPUT_BYTES} bytes)")
+    try:
+        return payload.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise BatchInputError("batch input must be UTF-8") from exc
+
+
+def _validate_batch_cookie_file(cookie_file: Path | None) -> None:
+    if cookie_file is None:
+        return
+    if not cookie_file.is_file():
+        raise ConfigurationError(f"cookie file does not exist: {cookie_file}")
+    jar = http.cookiejar.MozillaCookieJar(str(cookie_file))
+    try:
+        jar.load(ignore_discard=True, ignore_expires=True)
+    except (OSError, http.cookiejar.LoadError) as exc:
+        raise ConfigurationError(f"could not read Netscape cookie file: {cookie_file}") from exc
+
+
+def _batch_main(args: Sequence[str]) -> int:
+    parser = _batch_parser()
+    try:
+        parsed = parser.parse_args(list(args))
+        if not parsed.jsonl:
+            raise ConfigurationError("batch requires --jsonl")
+        if parsed.timeout <= 0:
+            raise ConfigurationError("timeout must be greater than zero")
+        if parsed.min_words < 1:
+            raise ConfigurationError("min-words must be at least one")
+        requested_providers = set(parsed.providers or ())
+        unknown_providers = requested_providers - _BATCH_PROVIDER_NAMES
+        if unknown_providers:
+            raise ConfigurationError(f"unknown provider: {', '.join(sorted(unknown_providers))}")
+        if parsed.no_third_party and requested_providers - {"direct", "authenticated-browser"}:
+            raise ConfigurationError("third-party providers require third-party retrieval")
+        configured_cookie = parsed.cookie_file or os.environ.get("ARTICLEX_COOKIE_FILE")
+        try:
+            cookie_path = Path(configured_cookie).expanduser() if configured_cookie else None
+        except RuntimeError as exc:
+            raise ConfigurationError("could not resolve cookie file path") from exc
+        _validate_batch_cookie_file(cookie_path)
+        urls = read_urls(_read_batch_input(parsed.input), max_items=parsed.max_items)
+    except (BatchInputError, ConfigurationError, OSError) as exc:
+        print(f"articlex batch: {exc}", file=sys.stderr)
+        return _EXIT_INTERNAL
+
+    results = resolve_batch(
+        urls,
+        resolve=resolve_url,
+        resolve_kwargs={
+            "timeout": parsed.timeout,
+            "min_words": parsed.min_words,
+            "cookie_file": parsed.cookie_file,
+            "no_cache": parsed.no_cache,
+            "no_evidence_archive": parsed.no_evidence_archive,
+            "third_party": not parsed.no_third_party,
+            "provider_names": parsed.providers,
+        },
+    )
+    for result in results:
+        print(json.dumps(result.to_dict(), ensure_ascii=False))
     return 0
 
 
@@ -130,6 +267,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = list(argv) if argv is not None else sys.argv[1:]
     if args and args[0] == "auth":
         return _auth_main(args[1:])
+    if args and args[0] == "batch":
+        return _batch_main(args[1:])
 
     parser = _parser()
     try:

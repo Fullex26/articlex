@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
 from articlex import cli
-from articlex.errors import RetrievalError
+from articlex.errors import InvalidURLError, RetrievalError
 from articlex.models import Article, ResolveResult
 
 
@@ -29,7 +30,243 @@ def success_result() -> ResolveResult:
 def test_version_matches_project_metadata() -> None:
     from articlex import __version__
 
-    assert __version__ == "0.1.1"
+    assert __version__ == "0.1.2"
+
+
+def success_result_for(url: str) -> ResolveResult:
+    result = success_result()
+    result.input_url = url
+    assert result.article is not None
+    result.article.source_url = url
+    return result
+
+
+def test_batch_jsonl_emits_one_result_per_input_line(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def resolve(url: str, **_kwargs: object) -> ResolveResult:
+        return ResolveResult(
+            ok=True,
+            input_url=url,
+            provider="direct",
+            article=Article(
+                title=url,
+                markdown="word " * 200,
+                source_url=url,
+                word_count=200,
+                completeness="full",
+            ),
+        )
+
+    monkeypatch.setattr(cli, "resolve_url", resolve)
+    monkeypatch.setattr(
+        cli.sys,
+        "stdin",
+        type("Input", (), {"read": lambda self: "https://one.example\nhttps://two.example\n"})(),
+    )
+
+    assert cli.main(["batch", "--jsonl", "--no-third-party"]) == 0
+    payloads = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [payload["input_url"] for payload in payloads] == [
+        "https://one.example",
+        "https://two.example",
+    ]
+    assert all(payload["ok"] is True for payload in payloads)
+
+
+def test_batch_requires_jsonl(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["batch"]) == 4
+    assert "--jsonl" in capsys.readouterr().err
+
+
+def test_batch_rejects_closed_stdin_without_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(cli.sys, "stdin", None)
+
+    assert cli.main(["batch", "--jsonl"]) == 4
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "input" in captured.err
+
+
+def test_batch_rejects_unresolvable_cookie_home_before_emitting_jsonl(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        cli.sys, "stdin", type("Input", (), {"read": lambda self: "https://one.example\n"})()
+    )
+
+    assert cli.main(["batch", "--jsonl", "--cookie-file", "~missing-user/cookies"]) == 4
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cookie file" in captured.err
+
+
+def test_batch_rejects_unknown_provider_before_emitting_jsonl(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch_input = type("Input", (), {"read": lambda self: "https://one.example\n"})()
+    monkeypatch.setattr(cli.sys, "stdin", batch_input)
+    monkeypatch.setattr(
+        cli,
+        "resolve_url",
+        lambda *_args, **_kwargs: pytest.fail("must not resolve"),
+    )
+
+    assert cli.main(["batch", "--jsonl", "--provider", "not-real"]) == 4
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "unknown provider" in captured.err.lower()
+
+
+def test_batch_rejects_missing_cookie_file_before_emitting_jsonl(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch_input = type("Input", (), {"read": lambda self: "https://one.example\n"})()
+    monkeypatch.setattr(cli.sys, "stdin", batch_input)
+    monkeypatch.setattr(
+        cli,
+        "resolve_url",
+        lambda *_args, **_kwargs: pytest.fail("must not resolve"),
+    )
+
+    assert cli.main(["batch", "--jsonl", "--cookie-file", str(tmp_path / "missing")]) == 4
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cookie file" in captured.err
+
+
+def test_batch_rejects_malformed_cookie_file_before_emitting_jsonl(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cookie_file = tmp_path / "invalid.cookies"
+    cookie_file.write_text("not a Netscape cookie file")
+    batch_input = type("Input", (), {"read": lambda self: "https://one.example\n"})()
+    monkeypatch.setattr(cli.sys, "stdin", batch_input)
+    monkeypatch.setattr(
+        cli,
+        "resolve_url",
+        lambda *_args, **_kwargs: pytest.fail("must not resolve"),
+    )
+
+    assert cli.main(["batch", "--jsonl", "--cookie-file", str(cookie_file)]) == 4
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cookie file" in captured.err
+
+
+def test_batch_rejects_malformed_environment_cookie_file_before_emitting_jsonl(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cookie_file = tmp_path / "invalid-env.cookies"
+    cookie_file.write_text("not a Netscape cookie file")
+    monkeypatch.setenv("ARTICLEX_COOKIE_FILE", str(cookie_file))
+    monkeypatch.setattr(
+        cli.sys, "stdin", type("Input", (), {"read": lambda self: "https://one.example\n"})()
+    )
+    monkeypatch.setattr(
+        cli,
+        "resolve_url",
+        lambda *_args, **_kwargs: pytest.fail("must not resolve"),
+    )
+
+    assert cli.main(["batch", "--jsonl"]) == 4
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "cookie file" in captured.err
+
+
+def test_batch_rejects_oversized_stdin_before_resolving(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class OversizedBuffer:
+        def read(self, limit: int) -> bytes:
+            assert limit > 0
+            return b"x" * limit
+
+    monkeypatch.setattr(cli.sys, "stdin", type("Input", (), {"buffer": OversizedBuffer()})())
+    monkeypatch.setattr(
+        cli,
+        "resolve_url",
+        lambda *_args, **_kwargs: pytest.fail("must not resolve"),
+    )
+
+    assert cli.main(["batch", "--jsonl"]) == 4
+    assert "maximum input size" in capsys.readouterr().err
+
+
+def test_batch_rejects_too_many_items_before_resolving(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    batch_input = type(
+        "Input", (), {"read": lambda self: "https://one.example\nhttps://two.example\n"}
+    )()
+    monkeypatch.setattr(cli.sys, "stdin", batch_input)
+    monkeypatch.setattr(
+        cli,
+        "resolve_url",
+        lambda *_args, **_kwargs: pytest.fail("must not resolve"),
+    )
+
+    assert cli.main(["batch", "--jsonl", "--max-items", "1"]) == 4
+    assert "max-items" in capsys.readouterr().err
+
+
+def test_batch_file_input_overrides_stdin(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    input_file = tmp_path / "urls.txt"
+    input_file.write_text("https://one.example\n")
+    monkeypatch.setattr(
+        cli.sys,
+        "stdin",
+        type("Input", (), {"read": lambda self: "https://ignored.example\n"})(),
+    )
+    monkeypatch.setattr(
+        cli,
+        "resolve_url",
+        lambda url, **_kwargs: success_result_for(url),
+    )
+
+    assert cli.main(["batch", "--jsonl", "--input", str(input_file)]) == 0
+    payloads = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [payload["input_url"] for payload in payloads] == ["https://one.example"]
+
+
+def test_batch_keeps_per_item_invalid_url_failure_and_continues(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def resolve(url: str, **_kwargs: object) -> ResolveResult:
+        if url == "file:///private":
+            raise InvalidURLError("URL must use http or https")
+        return success_result_for(url)
+
+    monkeypatch.setattr(cli, "resolve_url", resolve)
+    batch_input = type(
+        "Input", (), {"read": lambda self: "file:///private\nhttps://good.example\n"}
+    )()
+    monkeypatch.setattr(cli.sys, "stdin", batch_input)
+
+    assert cli.main(["batch", "--jsonl"]) == 0
+    payloads = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert payloads[0]["error"]["code"] == "INVALID_URL"
+    assert payloads[1]["ok"] is True
 
 
 def test_no_evidence_archive_reaches_service(

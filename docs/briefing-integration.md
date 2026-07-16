@@ -18,11 +18,20 @@ Discovery → candidate ranking → original source URL → Articlex → evidenc
 
 ## Default command
 
+For one high-priority candidate:
+
 ```bash
 articlex "$URL" --json --timeout 20 --no-third-party
 ```
 
-`--no-third-party` is the default briefing posture for premium or sensitive URLs. It prevents the URL from being disclosed to reader and archive services.
+For a final shortlist, use the bounded JSONL batch interface:
+
+```bash
+printf '%s\n' "$URL_1" "$URL_2" \
+  | articlex batch --jsonl --max-items 10 --timeout 20 --no-third-party
+```
+
+`--no-third-party` is the default briefing posture for premium or sensitive URLs. It prevents the URL from being disclosed to reader and archive services. Batch processes sequentially, follows no links, and emits one result per candidate; it is not a crawler.
 
 ## Evidence archive behavior
 

@@ -24,6 +24,7 @@ def test_normalize_url_preserves_order_duplicates_and_encoding() -> None:
         "https://example.com/a%zz",
         "https://example.com\\@127.0.0.1/",
         "https://example.com/a b",
+        "http://[",
     ],
 )
 def test_normalize_url_rejects_ambiguous_or_malformed_urls(url: str) -> None:

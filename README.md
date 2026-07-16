@@ -93,6 +93,32 @@ Key fields:
 printf '%s\n' 'https://example.com/story' | articlex
 ```
 
+### Agent batch (JSONL)
+
+For an agent's final, bounded shortlist, pass one canonical URL per line and receive one stable JSON result per input line:
+
+```bash
+printf '%s\n' \
+  'https://www.paulgraham.com/greatwork.html' \
+  'https://example.com/unavailable' \
+  | articlex batch --jsonl --no-third-party --timeout 20
+```
+
+`articlex batch` is deliberately **not** a crawler or discovery system. It resolves at most 20 URLs by default, processes them sequentially, follows no links, and preserves input order. Exact duplicate URL lines are resolved once and replayed in their original positions. Individual failures are result records; they do not abort the remaining shortlist.
+
+```text
+exit 0: valid batch invocation completed; inspect each JSONL object's `ok` / `error`
+exit 4: invalid batch invocation, unreadable input, or input exceeds `--max-items`
+```
+
+Use a file instead of stdin when convenient:
+
+```bash
+articlex batch --jsonl --input final-shortlist.txt --max-items 10 --no-third-party
+```
+
+All regular policy flags apply per URL: `--no-cache`, `--no-evidence-archive`, `--no-third-party`, `--cookie-file`, `--provider`, `--timeout`, and `--min-words`.
+
 ### Explain provider decisions
 
 ```bash
