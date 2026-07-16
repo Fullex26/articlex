@@ -24,7 +24,10 @@ def normalize_url(value: str) -> str:
         raise InvalidURLError("URL contains an ambiguous backslash")
     if _MALFORMED_PERCENT_ESCAPE.search(value):
         raise InvalidURLError("URL contains a malformed percent escape")
-    parsed = urlsplit(value)
+    try:
+        parsed = urlsplit(value)
+    except ValueError as exc:
+        raise InvalidURLError("URL has malformed syntax") from exc
     if parsed.scheme.lower() not in {"http", "https"}:
         raise InvalidURLError("URL must use http or https")
     if not parsed.hostname:

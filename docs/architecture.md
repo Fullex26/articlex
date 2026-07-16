@@ -7,7 +7,7 @@ Given one public HTTP(S) article URL, return the first complete accessible repre
 ## Flow
 
 ```text
-CLI
+CLI (single URL or bounded JSONL batch)
   -> URL normalization and SSRF validation
   -> private evidence archive (directly fetched public snapshots)
   -> complete-result cache
@@ -28,6 +28,7 @@ CLI
 | `extract.py` | HTML/Markdown extraction, metadata, challenge/paywall detection, word threshold |
 | `resolver.py` | Isolate expected provider errors, select first full result, retain best partial diagnostics |
 | `evidence.py` | Local immutable, content-addressed snapshots of directly fetched public complete results |
+| `batch.py` | Bounded sequential JSONL batch parsing, policy forwarding, duplicate memoization, and per-item failure isolation |
 | `cache.py` | Private, policy-aware local cache of anonymous complete results only |
 | `service.py` | Application wiring and provider policy |
 | `cli.py` | Stable stdout/stderr, JSON contract, exit codes, stdin |
