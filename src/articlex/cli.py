@@ -452,6 +452,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         _print_failure(result, json_mode=parsed.json)
         return _EXIT_INTERNAL
 
+    # Auto-index successful resolutions into the local FTS5 search index
+    if result.ok and result.article and not parsed.no_cache:
+        try:
+            from articlex.search import LocalSearchIndex, index_resolved_article
+
+            _local_index = LocalSearchIndex()
+            index_resolved_article(
+                url=result.input_url,
+                title=result.article.title,
+                body=result.article.markdown,
+                provider=result.provider or "direct",
+                index=_local_index,
+            )
+            _local_index.close()
+        except Exception:
+            pass  # Best-effort: don't fail the CLI if indexing fails
+
     if parsed.explain:
         _print_explanation(result)
     if parsed.json:
