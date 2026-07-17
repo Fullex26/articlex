@@ -107,6 +107,21 @@ class EvidenceSnapshot:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class SearchResult:
+    """A single search result from any provider."""
+
+    url: str
+    title: str
+    snippet: str
+    source: str  # "brave", "tavily", "local"
+    rank: float = 0.0  # 0.0 to 1.0
+    published: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
 @dataclass(slots=True)
 class ResolveResult:
     ok: bool
