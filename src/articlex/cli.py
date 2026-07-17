@@ -15,7 +15,13 @@ from articlex import __version__
 from articlex.auth import initialize_browser_profile
 from articlex.batch import BatchInputError, read_urls, resolve_batch
 from articlex.errors import ArticlexError, ConfigurationError, InvalidURLError
-from articlex.models import ResolveResult
+from articlex.models import ResolveResult, SearchResult
+from articlex.search import (
+    LocalSearchIndex,
+    SearchConfig,
+    SearchOrchestrator,
+    index_resolved_article,
+)
 from articlex.service import resolve_url
 
 _EXIT_NO_COMPLETE = 2
@@ -263,12 +269,135 @@ def _print_failure(result: ResolveResult, *, json_mode: bool) -> None:
         print(f"articlex: {result.error_message}", file=sys.stderr)
 
 
+def _search_parser() -> argparse.ArgumentParser:
+    parser = _ArgumentParser(
+        prog="articlex search",
+        description="Search for articles across web and local indexes.",
+    )
+    parser.add_argument("query", nargs="?", help="Search query; stdin is used when omitted")
+    parser.add_argument("--limit", "-n", type=int, default=10, help="Maximum results (default: 10)")
+    parser.add_argument(
+        "--providers",
+        default="local,serper",
+        help="Comma-separated provider list (default: local,serper)",
+    )
+    parser.add_argument(
+        "--resolve", "-r", action="store_true", help="Resolve each result URL to full article"
+    )
+    parser.add_argument("--json", action="store_true", help="Print structured JSON")
+    parser.add_argument("--no-local", action="store_true", help="Skip the local FTS5 index")
+    return parser
+
+
+def _search_input(query: str | None) -> str | None:
+    if query:
+        return query
+    try:
+        if sys.stdin.isatty():
+            return None
+        value = sys.stdin.read().strip()
+        if value:
+            return value.splitlines()[0].strip()
+    except (OSError, AttributeError, ValueError):
+        pass
+    return None
+
+
+def _search_main(args: Sequence[str]) -> int:
+    parser = _search_parser()
+    try:
+        parsed = parser.parse_args(list(args))
+    except ConfigurationError as exc:
+        print(f"articlex search: {exc}", file=sys.stderr)
+        return _EXIT_INTERNAL
+
+    query = _search_input(parsed.query)
+    if not query:
+        print("articlex search: provide a search query as an argument or on stdin", file=sys.stderr)
+        return _EXIT_INTERNAL
+
+    providers = [p.strip() for p in parsed.providers.split(",") if p.strip()]
+    if parsed.no_local:
+        providers = [p for p in providers if p != "local"]
+
+    local_index = None if parsed.no_local else LocalSearchIndex()
+    config = SearchConfig(
+        local_index=local_index,
+        max_results=parsed.limit,
+        provider_order=tuple(providers),
+    )
+    orchestrator = SearchOrchestrator(config)
+    results = orchestrator.search(query, limit=parsed.limit, providers=providers)
+
+    if parsed.resolve:
+        resolved: list[dict[str, Any]] = []
+        for result in results:
+            art_result = resolve_url(result.url, timeout=30.0, min_words=150)
+            if art_result.ok and art_result.article:
+                resolved.append(
+                    {
+                        "search": result.to_dict(),
+                        "article": art_result.article.to_dict(),
+                    }
+                )
+                if local_index is not None:
+                    index_resolved_article(
+                        url=result.url,
+                        title=result.title,
+                        body=art_result.article.markdown,
+                        provider=result.source,
+                        index=local_index,
+                    )
+            else:
+                resolved.append(
+                    {
+                        "search": result.to_dict(),
+                        "article": None,
+                        "error": art_result.error_message,
+                    }
+                )
+        if parsed.json:
+            print(json.dumps(resolved, ensure_ascii=False, indent=2))
+        else:
+            _print_search_results(results)
+            print(file=sys.stderr)
+            _print_resolved_summary(resolved)
+        return 0
+
+    if parsed.json:
+        print(json.dumps([r.to_dict() for r in results], ensure_ascii=False, indent=2))
+    else:
+        _print_search_results(results)
+    return 0
+
+
+def _print_search_results(results: list[SearchResult]) -> None:
+    if not results:
+        print("articlex search: no results found", file=sys.stderr)
+        return
+    for i, result in enumerate(results, 1):
+        source_tag = f"[{result.source}]"
+        print(f"{i:>3}. {source_tag:>8} {result.title}")
+        print(f"     {result.url}")
+        if result.snippet:
+            print(f"     {result.snippet[:200]}")
+        print()
+
+
+def _print_resolved_summary(resolved: list[dict[str, Any]]) -> None:
+    ok = sum(1 for r in resolved if r.get("article") is not None)
+    failed = len(resolved) - ok
+    print(f"Resolved: {ok} ok, {failed} failed", file=sys.stderr)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(argv) if argv is not None else sys.argv[1:]
     if args and args[0] == "auth":
         return _auth_main(args[1:])
     if args and args[0] == "batch":
         return _batch_main(args[1:])
+    if args and args[0] == "search":
+        return _search_main(args[1:])
 
     parser = _parser()
     try:
@@ -322,6 +451,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not result.ok and result.error_code == "UNKNOWN_PROVIDER":
         _print_failure(result, json_mode=parsed.json)
         return _EXIT_INTERNAL
+
+    # Auto-index successful resolutions into the local FTS5 search index
+    if result.ok and result.article and not parsed.no_cache:
+        try:
+            from articlex.search import LocalSearchIndex, index_resolved_article
+
+            _local_index = LocalSearchIndex()
+            index_resolved_article(
+                url=result.input_url,
+                title=result.article.title,
+                body=result.article.markdown,
+                provider=result.provider or "direct",
+                index=_local_index,
+            )
+            _local_index.close()
+        except Exception:
+            pass  # Best-effort: don't fail the CLI if indexing fails
 
     if parsed.explain:
         _print_explanation(result)
