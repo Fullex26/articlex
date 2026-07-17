@@ -30,7 +30,7 @@ def success_result() -> ResolveResult:
 def test_version_matches_project_metadata() -> None:
     from articlex import __version__
 
-    assert __version__ == "0.1.2"
+    assert __version__ == "0.1.3"
 
 
 def success_result_for(url: str) -> ResolveResult:

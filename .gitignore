@@ -5,6 +5,7 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .coverage
+.coverage.*
 htmlcov/
 dist/
 build/
@@ -12,6 +13,9 @@ build/
 .release-artifacts/
 *.egg-info/
 .venv/
+
+# OS metadata
+.DS_Store
 
 # articlex runtime data
 .articlex/

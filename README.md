@@ -119,6 +119,31 @@ articlex batch --jsonl --input final-shortlist.txt --max-items 10 --no-third-par
 
 All regular policy flags apply per URL: `--no-cache`, `--no-evidence-archive`, `--no-third-party`, `--cookie-file`, `--provider`, `--timeout`, and `--min-words`.
 
+### Search
+
+Search the web and your locally resolved articles from the CLI:
+
+```bash
+articlex search "query"
+```
+
+By default, `articlex search` combines two providers:
+
+- **Serper** — Google search results via Serper; set `SERPER_API_KEY` to enable it.
+- **Local FTS5 index** — full-text search over articles previously resolved by `articlex`, stored locally at `$ARTICLEX_HOME/search/search.db`.
+
+Useful search flags:
+
+```bash
+articlex search "query" --json
+articlex search "query" --limit 5
+articlex search "query" --providers local,serper
+articlex search "query" --no-local
+articlex search "query" --resolve
+```
+
+`--json` prints structured results, `--limit` sets the maximum number of results, and `--providers` selects a comma-separated provider list. `--no-local` skips the local FTS5 index. `--resolve` resolves each search-result URL to a complete article when possible. Successful normal URL resolutions automatically populate the local index (unless `--no-cache` is used), and successful `search --resolve` results are indexed too when the local index is enabled.
+
 ### Explain provider decisions
 
 ```bash
