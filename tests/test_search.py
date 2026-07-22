@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -14,8 +15,17 @@ from articlex.search import (
     LocalSearchIndex,
     SearchConfig,
     SearchOrchestrator,
+    SearchProviderError,
+    SerperSearchProvider,
     index_resolved_article,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_search_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SERPER_API_KEY", raising=False)
+    monkeypatch.delenv("BRAVE_SEARCH_API_KEY", raising=False)
+
 
 # ---------------------------------------------------------------------------
 # SearchResult model
@@ -58,17 +68,31 @@ class TestSearchResult:
 
 
 # ---------------------------------------------------------------------------
+# SerperSearchProvider
+# ---------------------------------------------------------------------------
+
+
+class TestSerperSearchProvider:
+    def test_no_api_key_is_an_explicit_provider_error(self) -> None:
+        provider = SerperSearchProvider(api_key="")
+        with pytest.raises(SearchProviderError, match="SERPER_API_KEY"):
+            provider.search("test")
+
+
+# ---------------------------------------------------------------------------
 # BraveSearchProvider
 # ---------------------------------------------------------------------------
 
 
 class TestBraveSearchProvider:
-    def test_no_api_key_returns_empty(self) -> None:
+    def test_no_api_key_is_an_explicit_provider_error(self) -> None:
         provider = BraveSearchProvider(api_key="")
-        results = provider.search("test")
-        assert results == []
+        with pytest.raises(SearchProviderError, match="BRAVE_SEARCH_API_KEY"):
+            provider.search("test")
 
-    def test_http_error_returns_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_http_error_is_an_explicit_provider_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "test-key")
         provider = BraveSearchProvider()
 
@@ -83,8 +107,8 @@ class TestBraveSearchProvider:
                 pass
 
         monkeypatch.setattr("httpx.Client", lambda **kw: _FailingClient())
-        results = provider.search("test")
-        assert results == []
+        with pytest.raises(SearchProviderError, match="connection refused"):
+            provider.search("test")
 
     def test_parse_brave_response(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "test-key")
@@ -250,6 +274,32 @@ class TestLocalSearchIndex:
         results = idx.search("learn")
         assert len(results) >= 1
 
+    def test_query_is_treated_as_plain_text_not_fts_syntax(self, tmp_path: Path) -> None:
+        idx = LocalSearchIndex(data_home=tmp_path)
+        idx.index_article(
+            url="https://example.com/safe",
+            title="Great work",
+            body="A guide to doing great work.",
+            provider="direct",
+        )
+
+        results = idx.search('great "')
+
+        assert len(results) == 1
+        assert results[0].url == "https://example.com/safe"
+
+    def test_fts_operator_words_are_searchable_as_literal_text(self, tmp_path: Path) -> None:
+        idx = LocalSearchIndex(data_home=tmp_path)
+        idx.index_article(
+            url="https://example.com/operators",
+            title="Near and far",
+            body="The literal words AND OR NOT NEAR are searchable.",
+            provider="direct",
+        )
+
+        assert idx.search("OR")[0].url == "https://example.com/operators"
+        assert idx.search("AND OR")[0].url == "https://example.com/operators"
+
     def test_remove_article(self, tmp_path: Path) -> None:
         idx = LocalSearchIndex(data_home=tmp_path)
         idx.index_article(
@@ -270,6 +320,40 @@ class TestLocalSearchIndex:
         idx.index_article(url="https://b.com", title="B", body="Body B", provider="direct")
         assert idx.count() == 2
 
+    def test_indexing_same_url_replaces_existing_article(self, tmp_path: Path) -> None:
+        idx = LocalSearchIndex(data_home=tmp_path)
+        url = "https://example.com/article"
+        idx.index_article(url=url, title="Old", body="old body", provider="direct")
+        idx.index_article(url=url, title="New", body="new body", provider="direct")
+
+        assert idx.count() == 1
+        results = idx.search("new")
+        assert len(results) == 1
+        assert results[0].title == "New"
+        assert idx.search("old") == []
+
+    def test_schema_migration_removes_preexisting_duplicate_urls(self, tmp_path: Path) -> None:
+        idx = LocalSearchIndex(data_home=tmp_path)
+        conn = idx._connect()
+        assert conn is not None
+        url = "https://example.com/duplicate"
+        conn.execute(
+            "INSERT INTO articles (url, title, body, provider) VALUES (?, ?, ?, ?)",
+            (url, "Old", "old body", "direct"),
+        )
+        conn.execute(
+            "INSERT INTO articles (url, title, body, provider) VALUES (?, ?, ?, ?)",
+            (url, "New", "new body", "direct"),
+        )
+        conn.execute("UPDATE search_meta SET value = '1' WHERE key = 'schema_version'")
+        conn.commit()
+        idx.close()
+
+        migrated = LocalSearchIndex(data_home=tmp_path)
+
+        assert migrated.count() == 1
+        assert migrated.search("new")[0].title == "New"
+
     def test_schema_created(self, tmp_path: Path) -> None:
         idx = LocalSearchIndex(data_home=tmp_path)
         idx._connect()  # force schema creation
@@ -287,6 +371,40 @@ class TestLocalSearchIndex:
             "SELECT value FROM search_meta WHERE key='schema_version'"
         ).fetchone()
         assert version is not None
+
+    def test_local_index_does_not_change_existing_home_permissions(self, tmp_path: Path) -> None:
+        data_home = tmp_path / "articlex"
+        data_home.mkdir(mode=0o755)
+        idx = LocalSearchIndex(data_home=data_home)
+        idx.index_article(
+            url="https://example.com/private",
+            title="Private",
+            body="private article text",
+            provider="direct",
+        )
+
+        search_dir = data_home / "search"
+        db_path = search_dir / "search.db"
+        assert data_home.stat().st_mode & 0o777 == 0o755
+        assert search_dir.stat().st_mode & 0o777 == 0o700
+        assert db_path.stat().st_mode & 0o777 == 0o600
+
+    def test_new_local_index_home_is_private(self, tmp_path: Path) -> None:
+        data_home = tmp_path / "new-home"
+
+        LocalSearchIndex(data_home=data_home)
+
+        assert data_home.stat().st_mode & 0o777 == 0o700
+
+    def test_corrupt_local_database_is_a_provider_failure(self, tmp_path: Path) -> None:
+        data_home = tmp_path / "articlex"
+        search_dir = data_home / "search"
+        search_dir.mkdir(parents=True)
+        (search_dir / "search.db").write_text("not a sqlite database")
+        idx = LocalSearchIndex(data_home=data_home)
+
+        with pytest.raises(SearchProviderError, match="local index"):
+            idx.search("anything")
 
     def test_multiple_indexes_isolated(self, tmp_path: Path) -> None:
         idx1 = LocalSearchIndex(data_home=tmp_path / "a")
@@ -337,13 +455,13 @@ class TestSearchOrchestrator:
         results = orch.search("test", providers=["local", "local"])
         assert len(results) == 1
 
-    def test_handles_provider_failure(self, tmp_path: Path) -> None:
+    def test_all_provider_failures_are_not_reported_as_empty_results(self, tmp_path: Path) -> None:
         config = SearchConfig(local_index=None, provider_order=("fail",))
         orch = SearchOrchestrator(config)
-        # Manually register the failing provider
         orch._register("fail", _FailingProvider())
-        results = orch.search("test", providers=["fail"])
-        assert results == []
+
+        with pytest.raises(SearchProviderError, match="all selected search providers failed"):
+            orch.search("test", providers=["fail"])
 
     def test_provider_order(self, tmp_path: Path) -> None:
         local = LocalSearchIndex(data_home=tmp_path)
@@ -358,6 +476,34 @@ class TestSearchOrchestrator:
         results = orch.search("local", providers=["local"])
         assert len(results) >= 1
 
+    def test_provider_order_takes_precedence_over_incomparable_rank_scales(
+        self, tmp_path: Path
+    ) -> None:
+        local = LocalSearchIndex(data_home=tmp_path)
+        local.index_article(
+            url="https://local.com",
+            title="Local",
+            body="shared topic",
+            provider="direct",
+        )
+        web = _StubProvider(
+            [
+                SearchResult(
+                    url="https://web.com",
+                    title="Web",
+                    snippet="shared topic",
+                    source="web",
+                    rank=1.0,
+                )
+            ]
+        )
+        orch = SearchOrchestrator(SearchConfig(local_index=local, provider_order=("local", "web")))
+        orch._register("web", web)
+
+        results = orch.search("shared", providers=["local", "web"])
+
+        assert [result.source for result in results] == ["local", "web"]
+
     def test_limit_results(self, tmp_path: Path) -> None:
         local = LocalSearchIndex(data_home=tmp_path)
         for i in range(10):
@@ -371,6 +517,16 @@ class TestSearchOrchestrator:
         orch = SearchOrchestrator(config)
         results = orch.search("content", limit=3)
         assert len(results) <= 3
+
+    def test_nonpositive_limit_is_rejected_by_python_api(self, tmp_path: Path) -> None:
+        orch = SearchOrchestrator(
+            SearchConfig(
+                local_index=LocalSearchIndex(data_home=tmp_path), provider_order=("local",)
+            )
+        )
+
+        with pytest.raises(SearchProviderError, match="limit must be at least one"):
+            orch.search("test", limit=0)
 
 
 # ---------------------------------------------------------------------------
@@ -421,13 +577,50 @@ class TestSearchCli:
         result = main(["search"])
         assert result != 0
 
-    def test_search_json_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_search_json_provider_failure_is_nonzero(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("SERPER_API_KEY", "")
         monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "")
         from articlex.cli import main
 
         result = main(["search", "nonexistentzzzz", "--json", "--no-local"])
-        assert result == 0
+        assert result != 0
+
+    def test_search_unknown_provider_is_nonzero(self) -> None:
+        from articlex.cli import main
+
+        assert main(["search", "test", "--providers", "nonsense", "--json"]) != 0
+
+    def test_search_nonpositive_limit_is_nonzero(self) -> None:
+        from articlex.cli import main
+
+        assert main(["search", "test", "--limit", "0", "--json"]) != 0
+
+    def test_search_invalid_numeric_type_is_machine_readable_json(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        from articlex.cli import main
+
+        assert main(["search", "test", "--limit", "not-an-int", "--json"]) != 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["ok"] is False
+        assert payload["error"]["code"] == "CONFIGURATION_ERROR"
+
+    def test_corrupt_local_database_is_machine_readable_provider_failure(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setenv("ARTICLEX_HOME", str(tmp_path))
+        search_dir = tmp_path / "search"
+        search_dir.mkdir()
+        (search_dir / "search.db").write_text("not a sqlite database")
+        from articlex.cli import main
+
+        assert main(["search", "test", "--providers", "local", "--json"]) != 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["ok"] is False
+        assert payload["error"]["code"] == "SEARCH_PROVIDER_ERROR"
 
     def test_search_json_output(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("ARTICLEX_HOME", str(tmp_path))
@@ -468,11 +661,10 @@ class TestSearchCli:
         )
 
         result = main(["search", "AI", "--json", "--no-local"])
-        assert result == 0
-        # No local results, no brave results (no key), so empty array
-        # (can't easily capture stdout here, but exit code tells us no crash)
+        assert result != 0
 
-    def test_search_stdin(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_search_stdin(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("ARTICLEX_HOME", str(tmp_path))
         monkeypatch.setenv("SERPER_API_KEY", "")
         monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "")
         import io
@@ -483,5 +675,45 @@ class TestSearchCli:
         stdin_data = "test query from stdin"
         with monkeypatch.context() as m:
             m.setattr(sys, "stdin", io.StringIO(stdin_data))
-            result = main(["search", "--json", "--no-local"])
+            result = main(["search", "--json", "--providers", "local"])
             assert result == 0
+
+    def test_search_resolve_forwards_timeout_and_privacy_controls(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ARTICLEX_HOME", str(tmp_path))
+        idx = LocalSearchIndex(data_home=tmp_path)
+        idx.index_article(
+            url="https://example.com/article",
+            title="Article",
+            body="privacy controls",
+            provider="direct",
+        )
+        captured: dict[str, Any] = {}
+
+        def fake_resolve(url: str, **kwargs: Any) -> Any:
+            from articlex.models import ResolveResult
+
+            captured.update({"url": url, **kwargs})
+            return ResolveResult(ok=False, input_url=url, error_message="not resolved")
+
+        monkeypatch.setattr("articlex.cli.resolve_url", fake_resolve)
+        from articlex.cli import main
+
+        result = main(
+            [
+                "search",
+                "privacy",
+                "--providers",
+                "local",
+                "--resolve",
+                "--no-third-party",
+                "--timeout",
+                "12",
+                "--json",
+            ]
+        )
+
+        assert result == 0
+        assert captured["timeout"] == 12.0
+        assert captured["third_party"] is False
