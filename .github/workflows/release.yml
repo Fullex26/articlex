@@ -44,7 +44,7 @@ jobs:
         run: |
           cd dist
           sha256sum articlex-* > SHA256SUMS
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@v4
         with:
           subject-path: "dist/articlex-*"
       - name: Create immutable GitHub release
