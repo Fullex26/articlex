@@ -20,9 +20,19 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           enable-cache: true
-      - run: uv sync --extra dev
+      - run: uv sync --locked --extra dev
       - run: uv run pytest -q
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run python3 -m build --outdir .artifacts
+      - run: uv run twine check .artifacts/*
+      - name: Smoke-test built wheel
+        run: |
+          uv tool install --force .artifacts/*.whl
+          articlex --version
+          articlex --help
+      - uses: actions/upload-artifact@v4
+        with:
+          name: articlex-${{ matrix.python-version }}
+          path: .artifacts/*

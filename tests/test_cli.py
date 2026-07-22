@@ -30,7 +30,7 @@ def success_result() -> ResolveResult:
 def test_version_matches_project_metadata() -> None:
     from articlex import __version__
 
-    assert __version__ == "0.1.3"
+    assert __version__ == "0.1.4"
 
 
 def success_result_for(url: str) -> ResolveResult:
@@ -282,6 +282,16 @@ def test_no_evidence_archive_reaches_service(
 
     assert cli.main(["https://example.com/story", "--no-evidence-archive"]) == 0
     assert received["no_evidence_archive"] is True
+
+
+def test_no_evidence_archive_does_not_update_search_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ARTICLEX_HOME", str(tmp_path))
+    monkeypatch.setattr(cli, "resolve_url", lambda *_args, **_kwargs: success_result())
+
+    assert cli.main(["https://example.com/story", "--no-evidence-archive"]) == 0
+    assert not (tmp_path / "search" / "search.db").exists()
 
 
 def test_bare_url_prints_markdown(

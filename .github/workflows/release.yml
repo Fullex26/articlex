@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+      - run: uv sync --locked --extra dev
+      - name: Verify tag matches package version
+        run: |
+          package_tag="v$(uv run python3 -c 'from articlex import __version__; print(__version__)')"
+          test "$package_tag" = "$GITHUB_REF_NAME"
+      - run: uv run pytest -q
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run python3 -m build --outdir dist
+      - run: uv run twine check dist/*
+      - name: Smoke-test wheel
+        run: |
+          uv tool install --force dist/*.whl
+          articlex --version
+          articlex --help
+      - name: Smoke-test source distribution
+        run: |
+          uv tool install --force dist/*.tar.gz
+          articlex --version
+          articlex search --help
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum articlex-* > SHA256SUMS
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/articlex-*"
+      - name: Create immutable GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "Articlex $GITHUB_REF_NAME" \
+            --generate-notes \
+            --verify-tag

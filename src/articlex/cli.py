@@ -20,6 +20,7 @@ from articlex.search import (
     LocalSearchIndex,
     SearchConfig,
     SearchOrchestrator,
+    SearchProviderError,
     index_resolved_article,
 )
 from articlex.service import resolve_url
@@ -284,6 +285,17 @@ def _search_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--resolve", "-r", action="store_true", help="Resolve each result URL to full article"
     )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=30.0,
+        help="Per-article resolution timeout in seconds (default: 30)",
+    )
+    parser.add_argument(
+        "--no-third-party",
+        action="store_true",
+        help="Do not disclose result URLs to reader or archive services during resolution",
+    )
     parser.add_argument("--json", action="store_true", help="Print structured JSON")
     parser.add_argument("--no-local", action="store_true", help="Skip the local FTS5 index")
     return parser
@@ -308,31 +320,90 @@ def _search_main(args: Sequence[str]) -> int:
     try:
         parsed = parser.parse_args(list(args))
     except ConfigurationError as exc:
-        print(f"articlex search: {exc}", file=sys.stderr)
+        if "--json" in args:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": {"code": "CONFIGURATION_ERROR", "message": str(exc)},
+                    }
+                )
+            )
+        else:
+            print(f"articlex search: {exc}", file=sys.stderr)
         return _EXIT_INTERNAL
 
     query = _search_input(parsed.query)
     if not query:
         print("articlex search: provide a search query as an argument or on stdin", file=sys.stderr)
         return _EXIT_INTERNAL
+    if parsed.limit < 1:
+        message = "limit must be at least one"
+        if parsed.json:
+            print(
+                json.dumps(
+                    {"ok": False, "error": {"code": "CONFIGURATION_ERROR", "message": message}}
+                )
+            )
+        else:
+            print(f"articlex search: {message}", file=sys.stderr)
+        return _EXIT_INTERNAL
+    if parsed.timeout <= 0:
+        message = "timeout must be greater than zero"
+        if parsed.json:
+            print(
+                json.dumps(
+                    {"ok": False, "error": {"code": "CONFIGURATION_ERROR", "message": message}}
+                )
+            )
+        else:
+            print(f"articlex search: {message}", file=sys.stderr)
+        return _EXIT_INTERNAL
 
     providers = [p.strip() for p in parsed.providers.split(",") if p.strip()]
     if parsed.no_local:
         providers = [p for p in providers if p != "local"]
 
-    local_index = None if parsed.no_local else LocalSearchIndex()
+    try:
+        local_index = None if parsed.no_local else LocalSearchIndex()
+    except (OSError, SearchProviderError) as exc:
+        if parsed.json:
+            print(
+                json.dumps(
+                    {"ok": False, "error": {"code": "SEARCH_PROVIDER_ERROR", "message": str(exc)}}
+                )
+            )
+        else:
+            print(f"articlex search: {exc}", file=sys.stderr)
+        return _EXIT_INTERNAL
     config = SearchConfig(
         local_index=local_index,
         max_results=parsed.limit,
         provider_order=tuple(providers),
     )
     orchestrator = SearchOrchestrator(config)
-    results = orchestrator.search(query, limit=parsed.limit, providers=providers)
+    try:
+        results = orchestrator.search(query, limit=parsed.limit, providers=providers)
+    except SearchProviderError as exc:
+        if parsed.json:
+            print(
+                json.dumps(
+                    {"ok": False, "error": {"code": "SEARCH_PROVIDER_ERROR", "message": str(exc)}}
+                )
+            )
+        else:
+            print(f"articlex search: {exc}", file=sys.stderr)
+        return _EXIT_INTERNAL
 
     if parsed.resolve:
         resolved: list[dict[str, Any]] = []
         for result in results:
-            art_result = resolve_url(result.url, timeout=30.0, min_words=150)
+            art_result = resolve_url(
+                result.url,
+                timeout=parsed.timeout,
+                min_words=150,
+                third_party=not parsed.no_third_party,
+            )
             if art_result.ok and art_result.article:
                 resolved.append(
                     {
@@ -453,7 +524,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _EXIT_INTERNAL
 
     # Auto-index successful resolutions into the local FTS5 search index
-    if result.ok and result.article and not parsed.no_cache:
+    if result.ok and result.article and not parsed.no_cache and not parsed.no_evidence_archive:
         try:
             from articlex.search import LocalSearchIndex, index_resolved_article
 

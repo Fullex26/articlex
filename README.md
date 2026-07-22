@@ -38,6 +38,15 @@ uv tool install .
 articlex --version
 ```
 
+Install an immutable public release directly from GitHub:
+
+```bash
+uv tool install 'git+https://github.com/Fullex26/articlex.git@v0.1.4'
+```
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes. GitHub Releases contain the wheel,
+source distribution, SHA-256 checksums, and build provenance.
+
 For the optional authenticated Chrome provider (requires Google Chrome installed locally):
 
 ```bash
@@ -139,10 +148,14 @@ articlex search "query" --json
 articlex search "query" --limit 5
 articlex search "query" --providers local,serper
 articlex search "query" --no-local
-articlex search "query" --resolve
+articlex search "query" --resolve --timeout 20 --no-third-party
 ```
 
-`--json` prints structured results, `--limit` sets the maximum number of results, and `--providers` selects a comma-separated provider list. `--no-local` skips the local FTS5 index. `--resolve` resolves each search-result URL to a complete article when possible. Successful normal URL resolutions automatically populate the local index (unless `--no-cache` is used), and successful `search --resolve` results are indexed too when the local index is enabled.
+`--json` prints structured results, `--limit` sets the maximum number of results, and `--providers` selects a comma-separated provider list. `--no-local` skips the local FTS5 index. `--resolve` resolves each search-result URL to a complete article when possible; `--timeout` and `--no-third-party` apply to those resolutions. Successful normal URL resolutions automatically populate the local index unless `--no-cache` or `--no-evidence-archive` is used, and successful `search --resolve` results are indexed too when the local index is enabled.
+
+Provider order controls cross-provider ranking because local FTS5, Serper, and Brave use different native score scales. Within each provider, its native order is preserved. User queries are treated as plain text rather than raw FTS5 syntax.
+
+When every selected provider fails, or when a provider name or numeric argument is invalid, search exits `4` rather than pretending the result set is empty. JSON mode returns an error object with `ok: false`; a valid empty search remains `[]` with exit `0`.
 
 ### Explain provider decisions
 
@@ -258,6 +271,7 @@ Provider order is canonical even when `--provider` filters are supplied. Expecte
 - Responses are capped at 10 MB and redirects at five hops.
 - Network retries are bounded.
 - Complete-result cache files are created with mode `0600`.
+- Local search directories are restricted to mode `0700`; the SQLite database and sidecar files use mode `0600`.
 - Cookie values are never included in result JSON or provider diagnostics.
 - Tests contain only synthetic article fixtures; no publisher article body is committed.
 
