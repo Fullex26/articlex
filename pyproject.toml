@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
   "httpx>=0.28,<1",
   "lxml>=5,<7",
-  "platformdirs>=4.3,<5",
+  "platformdirs>=4.11.0,<5",
   "trafilatura>=2.0,<3",
 ]
 
