@@ -375,6 +375,10 @@ class TestLocalSearchIndex:
     def test_local_index_does_not_change_existing_home_permissions(self, tmp_path: Path) -> None:
         data_home = tmp_path / "articlex"
         data_home.mkdir(mode=0o755)
+        # A restrictive process umask can turn mkdir(mode=0o755) into 0o700.
+        # Establish the intended precondition explicitly before testing that
+        # LocalSearchIndex leaves an existing home directory unchanged.
+        data_home.chmod(0o755)
         idx = LocalSearchIndex(data_home=data_home)
         idx.index_article(
             url="https://example.com/private",
