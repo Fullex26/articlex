@@ -11,6 +11,7 @@ from pathlib import Path
 
 from platformdirs import user_cache_path
 
+from articlex.extract import is_obfuscated_article_body
 from articlex.models import ResolveResult
 
 _CACHE_VERSION = 3
@@ -65,6 +66,7 @@ class ResultCache:
             or result.article is None
             or result.article.completeness != "full"
             or result.article.word_count < policy.min_words
+            or is_obfuscated_article_body(result.article.markdown)
         ):
             return None
         result.cached = True
@@ -76,6 +78,7 @@ class ResultCache:
             or result.article is None
             or result.article.completeness != "full"
             or result.article.word_count < policy.min_words
+            or is_obfuscated_article_body(result.article.markdown)
         ):
             return
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)

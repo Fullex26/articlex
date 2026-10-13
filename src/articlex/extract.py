@@ -117,6 +117,99 @@ def _has_article_structure(raw_html: str) -> bool:
     return substantive_blocks >= 3
 
 
+_PROSE_GLUE = frozenset(
+    [
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "but",
+        "of",
+        "to",
+        "in",
+        "on",
+        "for",
+        "with",
+        "as",
+        "at",
+        "by",
+        "from",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "has",
+        "have",
+        "had",
+        "will",
+        "would",
+        "can",
+        "could",
+        "should",
+        "may",
+        "might",
+        "must",
+        "not",
+        "this",
+        "that",
+        "these",
+        "those",
+        "it",
+        "its",
+        "their",
+        "they",
+        "we",
+        "he",
+        "she",
+        "which",
+        "who",
+        "when",
+        "where",
+        "while",
+        "than",
+        "then",
+        "also",
+        "both",
+        "more",
+        "less",
+        "no",
+        "one",
+        "into",
+        "through",
+        "about",
+        "after",
+        "before",
+    ]
+)
+
+
+def is_obfuscated_article_body(markdown: str) -> bool:
+    """Reject the high-confidence letter-substituted paywall signature.
+
+    Require BOTH corrupted HTML-link attributes/schemes surviving extraction
+    and long prose lacking English grammatical scaffolding. Neither arbitrary
+    unfamiliar vocabulary nor malformed markup alone is enough. This is not a
+    general language detector and must never decrypt access-controlled bodies.
+    """
+    prose = re.sub(r"```.*?```|`[^`]*`", "", markdown, flags=re.S)
+    fragments = re.findall(r"<[a-z]{1,3}\s+([a-z]{3,8})=[\"\']([a-z]{3,8})://", prose, re.I)
+    malformed = any(
+        attribute.lower() != "href" and scheme.lower() not in {"http", "https", "ftp"}
+        for attribute, scheme in fragments
+    )
+    if not malformed:
+        return False
+    for paragraph in re.split(r"\n\s*\n", prose):
+        words = re.findall(r"\b[A-Za-z]+\b", re.sub(r"<[^>]+>", "", paragraph).lower())
+        glue = sum(word in _PROSE_GLUE for word in words)
+        if len(words) >= 18 and glue < 2 and glue / len(words) < 0.06:
+            return True
+    return False
+
+
 def _classify(
     markdown: str,
     raw_source: str,
@@ -134,6 +227,9 @@ def _classify(
         return "blocked", warnings, count
     if not markdown.strip():
         warnings.append("no_article_body")
+        return "blocked", warnings, count
+    if is_obfuscated_article_body(markdown):
+        warnings.append("obfuscated_article_body")
         return "blocked", warnings, count
     if count < min_words:
         warnings.append("body_too_short")

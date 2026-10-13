@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from articlex.errors import RetrievalError
+from articlex.extract import is_obfuscated_article_body
 from articlex.models import EvidenceSnapshot, ResolveResult
 
 _ARCHIVE_SCHEMA_VERSION = 2
@@ -49,7 +50,9 @@ class EvidencePolicy:
             return False
         if self.providers and snapshot.provider not in self.providers:
             return False
-        return snapshot.article.word_count >= self.min_words
+        return snapshot.article.word_count >= self.min_words and not is_obfuscated_article_body(
+            snapshot.article.markdown
+        )
 
 
 class EvidenceArchive:
@@ -210,6 +213,8 @@ class EvidenceArchive:
             raise RetrievalError("only successful article results can be archived")
         if result.article.completeness != "full":
             raise RetrievalError("only complete articles can be archived")
+        if is_obfuscated_article_body(result.article.markdown):
+            raise RetrievalError("obfuscated article bodies cannot be archived")
 
         canonical_url = result.article.canonical_url or result.article.source_url
         snapshot = EvidenceSnapshot(
