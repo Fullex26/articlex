@@ -53,6 +53,11 @@ path = "src/articlex/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/articlex"]
+# Keep artifacts compatible with the locked Twine release checker.
+core-metadata-version = "2.4"
+
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
 
 [tool.pytest.ini_options]
 addopts = "-ra"
