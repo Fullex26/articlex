@@ -56,14 +56,12 @@ def test_positive_article_controls_remain_full():
     # by English vocabulary; legitimate technical/code examples are preserved.
     foreign = (
         "Le gouvernement a présenté les nouvelles mesures concernant "
-        "la recherche et les entreprises européennes. "
-        * 30
+        "la recherche et les entreprises européennes. " * 30
     )
     assert _classify(foreign, foreign, min_words=180)[0] == "full"
     english = (
         "The research team published the results with detailed evidence "
-        "about the model and its limitations. "
-        * 30
+        "about the model and its limitations. " * 30
     )
     example = english + '\n\n```html\n<h xfht="wffjo://invalid.example">\n```'
     assert _classify(example, example, min_words=180)[0] == "full"
